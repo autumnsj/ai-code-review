@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"github.com/ai-code-review/aicr/internal/domain"
 	"github.com/ai-code-review/aicr/internal/sshkey"
@@ -14,16 +17,19 @@ import (
 )
 
 type credentialResp struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	PublicKey    string `json:"public_key,omitempty"`
-	Fingerprint  string `json:"fingerprint,omitempty"`
-	Provider     string `json:"provider,omitempty"`
-	APIBaseURL   string `json:"api_base_url,omitempty"`
-	SecretSet    bool   `json:"secret_set"`
-	SecretMasked string `json:"secret_masked,omitempty"`
-	CreatedAt    string `json:"created_at"`
+	ID           int64   `json:"id"`
+	Name         string  `json:"name"`
+	Type         string  `json:"type"`
+	PublicKey    string  `json:"public_key,omitempty"`
+	Fingerprint  string  `json:"fingerprint,omitempty"`
+	Provider     string  `json:"provider,omitempty"`
+	APIBaseURL   string  `json:"api_base_url,omitempty"`
+	AutoSync     bool    `json:"auto_sync"`
+	LastSyncAt   *string `json:"last_sync_at,omitempty"`
+	SyncStatus   string  `json:"sync_status,omitempty"`
+	SecretSet    bool    `json:"secret_set"`
+	SecretMasked string  `json:"secret_masked,omitempty"`
+	CreatedAt    string  `json:"created_at"`
 }
 
 type credentialWithKeyResp struct {
@@ -41,7 +47,13 @@ func (s *Server) toCredentialResp(c *domain.Credential) credentialResp {
 		Fingerprint: c.Fingerprint,
 		Provider:    c.Provider,
 		APIBaseURL:  c.APIBaseURL,
+		AutoSync:    c.AutoSync,
+		SyncStatus:  c.SyncStatus,
 		CreatedAt:   c.CreatedAt.Format("2006-01-02 15:04"),
+	}
+	if c.LastSyncAt != nil {
+		t := c.LastSyncAt.Format("2006-01-02 15:04:05")
+		resp.LastSyncAt = &t
 	}
 	if c.Type == domain.CredentialHTTPSToken {
 		resp.SecretSet = c.Secret != ""
@@ -58,6 +70,7 @@ type createCredentialReq struct {
 	Secret     string `json:"secret"` // 粘贴的 SSH 私钥，或 HTTPS token
 	Provider   string `json:"provider"`
 	APIBaseURL string `json:"api_base_url"`
+	AutoSync   *bool  `json:"auto_sync"`
 }
 
 // POST /api/admin/credentials
@@ -110,6 +123,11 @@ func (s *Server) createCredential(c *gin.Context) {
 		in.Secret = req.Secret
 		in.Provider = strings.TrimSpace(req.Provider)
 		in.APIBaseURL = strings.TrimSpace(req.APIBaseURL)
+		autoSync := true
+		if req.AutoSync != nil {
+			autoSync = *req.AutoSync
+		}
+		in.AutoSync = autoSync
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "type 必须为 ssh 或 https_token"})
 		return
@@ -120,6 +138,18 @@ func (s *Server) createCredential(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+
+	// 开启了自动同步的 HTTPS Token 凭据，在保存后异步触发首次仓库发现与监控接入
+	if cred.Type == domain.CredentialHTTPSToken && cred.AutoSync {
+		go func(credID int64) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			if _, err := s.syncer.SyncCredential(ctx, credID, false); err != nil {
+				s.log.Warn("凭据创建后自动发现仓库失败", zap.Int64("cred_id", credID), zap.Error(err))
+			}
+		}(cred.ID)
+	}
+
 	resp := credentialWithKeyResp{credentialResp: s.toCredentialResp(cred), PrivateKey: oneTimePrivateKey}
 	c.JSON(http.StatusCreated, resp)
 }
@@ -143,6 +173,7 @@ type updateCredentialReq struct {
 	Secret     *string `json:"secret"`
 	Provider   *string `json:"provider"`
 	APIBaseURL *string `json:"api_base_url"`
+	AutoSync   *bool   `json:"auto_sync"`
 }
 
 // PATCH /api/admin/credentials/:id
@@ -174,14 +205,14 @@ func (s *Server) updateCredential(c *gin.Context) {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
-		} else if err := s.store.UpdateCredential(c.Request.Context(), id, nil, req.Secret, req.Provider, req.APIBaseURL); err != nil {
+		} else if err := s.store.UpdateCredential(c.Request.Context(), id, nil, req.Secret, req.Provider, req.APIBaseURL, req.AutoSync); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 	} else {
-		// 未改密钥：仍需保存 provider / api_base_url（HTTPS 类型）。
-		if existing.Type == domain.CredentialHTTPSToken && (req.Provider != nil || req.APIBaseURL != nil) {
-			if err := s.store.UpdateCredential(c.Request.Context(), id, nil, nil, req.Provider, req.APIBaseURL); err != nil {
+		// 未改密钥：仍需保存 provider / api_base_url / auto_sync（HTTPS 类型）。
+		if existing.Type == domain.CredentialHTTPSToken && (req.Provider != nil || req.APIBaseURL != nil || req.AutoSync != nil) {
+			if err := s.store.UpdateCredential(c.Request.Context(), id, nil, nil, req.Provider, req.APIBaseURL, req.AutoSync); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
@@ -189,7 +220,7 @@ func (s *Server) updateCredential(c *gin.Context) {
 	}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
-		if err := s.store.UpdateCredential(c.Request.Context(), id, &name, nil, nil, nil); err != nil {
+		if err := s.store.UpdateCredential(c.Request.Context(), id, &name, nil, nil, nil, nil); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -199,7 +230,40 @@ func (s *Server) updateCredential(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+
+	// 若更新后为开启自动同步状态，触发一次异步发现
+	if cred.Type == domain.CredentialHTTPSToken && cred.AutoSync && (req.AutoSync != nil || req.Secret != nil || req.Provider != nil || req.APIBaseURL != nil) {
+		go func(credID int64) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			if _, err := s.syncer.SyncCredential(ctx, credID, false); err != nil {
+				s.log.Warn("凭据更新后自动发现仓库失败", zap.Int64("cred_id", credID), zap.Error(err))
+			}
+		}(cred.ID)
+	}
+
 	c.JSON(http.StatusOK, s.toCredentialResp(cred))
+}
+
+// POST /api/admin/credentials/:id/sync  立即执行该凭据的仓库发现与监控同步。
+func (s *Server) syncCredential(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	res, err := s.syncer.SyncCredential(c.Request.Context(), id, true)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// POST /api/admin/credentials/sync-all  立即同步所有开启了 auto_sync 的凭据。
+func (s *Server) syncAllCredentials(c *gin.Context) {
+	results, err := s.syncer.SyncAllCredentials(c.Request.Context(), true)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": results})
 }
 
 // DELETE /api/admin/credentials/:id

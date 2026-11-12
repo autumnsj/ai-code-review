@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ai-code-review/aicr/internal/auth"
+	"github.com/ai-code-review/aicr/internal/autosync"
 	"github.com/ai-code-review/aicr/internal/domain"
 	"github.com/ai-code-review/aicr/internal/notifier"
 	"github.com/ai-code-review/aicr/internal/server/middleware"
@@ -35,7 +36,15 @@ type Server struct {
 	jobs       JobAdmin
 	dash       DashboardProvider
 	stats      StatsProvider
+	syncer     CredentialSyncer
 	loginGuard *middleware.LoginGuard
+}
+
+// CredentialSyncer 凭据仓库自动发现与监控接口。
+type CredentialSyncer interface {
+	SyncCredential(ctx context.Context, credID int64, forceWebhook bool) (*autosync.SyncResult, error)
+	SyncAllCredentials(ctx context.Context, forceWebhook bool) ([]*autosync.SyncResult, error)
+	EnsureRepoWebhook(ctx context.Context, repo *domain.Repo) autosync.WebhookRegisterResult
 }
 
 // NotifierSettings 通知配置读写接口。
@@ -136,7 +145,7 @@ type ReportSettingsProvider interface {
 	RunReportNow(ctx context.Context, kind string) error
 }
 
-func New(st *store.Store, log *zap.Logger, webFS fs.FS, baseURL string, jwt *auth.Manager, wh *webhook.Handler, notif NotifierSettings, reports ReportSettingsProvider, starter ReviewStarter, jobs JobAdmin, dash DashboardProvider, stats StatsProvider) *Server {
+func New(st *store.Store, log *zap.Logger, webFS fs.FS, baseURL string, jwt *auth.Manager, wh *webhook.Handler, notif NotifierSettings, reports ReportSettingsProvider, starter ReviewStarter, jobs JobAdmin, dash DashboardProvider, stats StatsProvider, syncer CredentialSyncer) *Server {
 	return &Server{
 		store:      st,
 		log:        log,
@@ -150,6 +159,7 @@ func New(st *store.Store, log *zap.Logger, webFS fs.FS, baseURL string, jwt *aut
 		jobs:       jobs,
 		dash:       dash,
 		stats:      stats,
+		syncer:     syncer,
 		loginGuard: middleware.NewLoginGuard(loginMaxFailures, loginLockout),
 	}
 }
@@ -215,6 +225,8 @@ func (s *Server) Router() *gin.Engine {
 		authed.POST("/credentials", s.createCredential)
 		authed.PATCH("/credentials/:id", s.updateCredential)
 		authed.DELETE("/credentials/:id", s.deleteCredential)
+		authed.POST("/credentials/:id/sync", s.syncCredential)
+		authed.POST("/credentials/sync-all", s.syncAllCredentials)
 
 		authed.GET("/members", s.listMembers)
 		authed.POST("/members", s.createMember)

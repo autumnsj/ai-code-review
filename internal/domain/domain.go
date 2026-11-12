@@ -43,16 +43,19 @@ const (
 
 // Credential 是可跨仓库复用的 clone 凭据（SSH 密钥对或 HTTPS Token）。
 type Credential struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Type        string    `json:"type"` // ssh | https_token
-	Secret      string    `json:"-"`    // SSH 私钥 PEM / HTTPS Token，永不通过 API 返回
-	PublicKey   string    `json:"public_key,omitempty"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
-	Provider    string    `json:"provider,omitempty"`     // https_token 时：github|gitlab|gitee|gitea，用于平台 API
-	APIBaseURL  string    `json:"api_base_url,omitempty"` // 自建实例 API 地址（如 Gitea/GH Enterprise/GitLab 自建）
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	Type        string     `json:"type"` // ssh | https_token
+	Secret      string     `json:"-"`    // SSH 私钥 PEM / HTTPS Token，永不通过 API 返回
+	PublicKey   string     `json:"public_key,omitempty"`
+	Fingerprint string     `json:"fingerprint,omitempty"`
+	Provider    string     `json:"provider,omitempty"`     // https_token 时：github|gitlab|gitee|gitea，用于平台 API
+	APIBaseURL  string     `json:"api_base_url,omitempty"` // 自建实例 API 地址（如 Gitea/GH Enterprise/GitLab 自建）
+	AutoSync    bool       `json:"auto_sync"`              // 是否自动发现并监控该账号下的仓库
+	LastSyncAt  *time.Time `json:"last_sync_at,omitempty"` // 最近一次同步/发现时间
+	SyncStatus  string     `json:"sync_status,omitempty"`  // 最近一次同步结果状态简报
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // Review 一次代码审查记录。

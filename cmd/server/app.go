@@ -17,6 +17,7 @@ import (
 	aicr "github.com/ai-code-review/aicr"
 	"github.com/ai-code-review/aicr/internal/analyzer"
 	"github.com/ai-code-review/aicr/internal/auth"
+	"github.com/ai-code-review/aicr/internal/autosync"
 	"github.com/ai-code-review/aicr/internal/bootstrap"
 	"github.com/ai-code-review/aicr/internal/config"
 	"github.com/ai-code-review/aicr/internal/notifier"
@@ -43,10 +44,11 @@ type application struct {
 }
 
 type runtime struct {
-	st        *store.Store
-	sqlDB     *sql.DB
-	sched     *queue.Scheduler
-	reportSvc *report.Service
+	st          *store.Store
+	sqlDB       *sql.DB
+	sched       *queue.Scheduler
+	reportSvc   *report.Service
+	autoSyncSvc *autosync.Service
 }
 
 func newApp(cfg *config.Config, log *zap.Logger) (*application, error) {
@@ -205,15 +207,16 @@ func (a *application) buildRuntime(driver, dsn, adminPassword, baseURL string) (
 
 	enq := &reviewEnqueuer{q: sched}
 	wh := webhook.NewHandler(st, a.log, enq)
-	adminSvc := newAdminService(st, enq, reportSvc, sched)
+	autoSyncSvc := autosync.NewService(st, a.log, serverCfg.BaseURL)
+	adminSvc := newAdminService(st, enq, reportSvc, sched, autoSyncSvc)
 
-	srv := server.New(st, a.log, a.webFS, serverCfg.BaseURL, jwtMgr, wh, dispatcher, adminSvc, adminSvc, adminSvc, adminSvc, adminSvc)
+	srv := server.New(st, a.log, a.webFS, serverCfg.BaseURL, jwtMgr, wh, dispatcher, adminSvc, adminSvc, adminSvc, adminSvc, adminSvc, adminSvc)
 	router := srv.Router()
 
-	return &runtime{st: st, sqlDB: db, sched: sched, reportSvc: reportSvc}, router, nil
+	return &runtime{st: st, sqlDB: db, sched: sched, reportSvc: reportSvc, autoSyncSvc: autoSyncSvc}, router, nil
 }
 
-// startWorker 启动队列调度器（及配套的僵尸审查 reaper、定时报告 cron），返回可等待其退出的 channel。
+// startWorker 启动队列调度器（及配套的僵尸审查 reaper、定时报告 cron、仓库自动发现 autosync），返回可等待其退出的 channel。
 func (a *application) startWorker(rt *runtime) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -225,4 +228,5 @@ func (a *application) startWorker(rt *runtime) {
 	}()
 	a.startReaper(ctx, rt.st)
 	a.startReportCron(ctx, rt.sched, rt.reportSvc)
+	a.startAutoSync(ctx, rt.autoSyncSvc)
 }

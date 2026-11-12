@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 
 	"github.com/ai-code-review/aicr/internal/domain"
 	"github.com/ai-code-review/aicr/internal/store"
@@ -225,62 +224,19 @@ type webhookRegisterResult struct {
 // ensureRepoWebhook 为单个仓库幂等注册 push webhook；缺 secret 时自动生成并落库。
 // 同时从平台拉取仓库元数据，把真实的默认分支同步回本地（平台改过默认分支也能跟上）。
 func (s *Server) ensureRepoWebhook(ctx context.Context, repo *domain.Repo) webhookRegisterResult {
-	res := webhookRegisterResult{RepoID: repo.ID, RepoName: repo.Name, HookURL: s.baseURL + "/hooks/" + repo.HookToken}
-	if repo.CredentialID == 0 {
-		res.Skipped = "未绑定 HTTPS Token 凭据"
-		return res
+	r := s.syncer.EnsureRepoWebhook(ctx, repo)
+	return webhookRegisterResult{
+		RepoID:               r.RepoID,
+		RepoName:             r.RepoName,
+		Created:              r.Created,
+		AlreadyExists:        r.AlreadyExists,
+		HookID:               r.HookID,
+		HookURL:              r.HookURL,
+		DefaultBranch:        r.DefaultBranch,
+		DefaultBranchChanged: r.DefaultBranchChanged,
+		Skipped:              r.Skipped,
+		Error:                r.Error,
 	}
-	client, err := s.buildPlatformClientFromCreds(ctx, string(repo.Provider), "", repo.CredentialID)
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
-	// 1) 从平台同步默认分支（失败不阻断 webhook 注册）。
-	if info, err := client.GetRepo(ctx, repo.Name); err != nil {
-		s.log.Warn("同步仓库默认分支失败",
-			zap.String("repo", repo.Name), zap.Error(err))
-	} else if info.DefaultBranch != "" {
-		res.DefaultBranch = info.DefaultBranch
-		if info.DefaultBranch != repo.DefaultBranch {
-			branch := info.DefaultBranch
-			if err := s.store.UpdateRepo(ctx, repo.ID, nil, &branch, nil, nil, nil, nil); err != nil {
-				s.log.Warn("回写默认分支失败",
-					zap.String("repo", repo.Name), zap.Error(err))
-			} else {
-				res.DefaultBranchChanged = true
-				repo.DefaultBranch = info.DefaultBranch
-			}
-		}
-	}
-	// 2) 缺签名 secret 时自动生成并落库。
-	secret := repo.HookSecret
-	if secret == "" {
-		secret, err = newHookSecret()
-		if err != nil {
-			res.Error = err.Error()
-			return res
-		}
-		if err := s.store.UpdateRepo(ctx, repo.ID, nil, nil, nil, &secret, nil, nil); err != nil {
-			res.Error = err.Error()
-			return res
-		}
-	}
-	// 3) 注册 push webhook；把默认分支作为平台侧分支过滤器（Gitea/GitLab 支持），
-	//    使非默认分支的 push 在平台侧就不发送，GitHub/Gitee 由服务端兜底过滤。
-	//    分支名不能为空（否则平台会退化为「所有分支」），取不到时保守回退 main。
-	branchFilter := repo.DefaultBranch
-	if branchFilter == "" {
-		branchFilter = "main"
-	}
-	created, hookID, err := client.EnsureWebhook(ctx, repo.Name, res.HookURL, secret, branchFilter)
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
-	res.Created = created
-	res.AlreadyExists = !created
-	res.HookID = hookID
-	return res
 }
 
 // POST /api/admin/repos/:id/webhook  一键注册 push webhook（已存在同 URL 的 hook 则删旧重建，并同步默认分支）。

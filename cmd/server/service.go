@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ai-code-review/aicr/internal/autosync"
 	"github.com/ai-code-review/aicr/internal/domain"
 	"github.com/ai-code-review/aicr/internal/platform"
 	"github.com/ai-code-review/aicr/internal/queue"
@@ -23,10 +24,23 @@ type adminService struct {
 	enq       *reviewEnqueuer
 	reportSvc *report.Service
 	sched     *queue.Scheduler
+	autosync  *autosync.Service
 }
 
-func newAdminService(st *store.Store, enq *reviewEnqueuer, reportSvc *report.Service, sched *queue.Scheduler) *adminService {
-	return &adminService{store: st, enq: enq, reportSvc: reportSvc, sched: sched}
+func newAdminService(st *store.Store, enq *reviewEnqueuer, reportSvc *report.Service, sched *queue.Scheduler, autoSync *autosync.Service) *adminService {
+	return &adminService{store: st, enq: enq, reportSvc: reportSvc, sched: sched, autosync: autoSync}
+}
+
+func (s *adminService) SyncCredential(ctx context.Context, credID int64, forceWebhook bool) (*autosync.SyncResult, error) {
+	return s.autosync.SyncCredential(ctx, credID, forceWebhook)
+}
+
+func (s *adminService) SyncAllCredentials(ctx context.Context, forceWebhook bool) ([]*autosync.SyncResult, error) {
+	return s.autosync.SyncAll(ctx, forceWebhook)
+}
+
+func (s *adminService) EnsureRepoWebhook(ctx context.Context, repo *domain.Repo) autosync.WebhookRegisterResult {
+	return s.autosync.EnsureRepoWebhook(ctx, repo)
 }
 
 // GetReportSchedules 返回定时报告调度配置（缺省时为归一化默认，日报/周报均关闭）。

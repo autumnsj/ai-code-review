@@ -346,22 +346,6 @@ function authorDiffStats(src, base, head) {
   return out;
 }
 
-// 判断文件是否属于「不值得逐行审查」的低价值改动：依赖锁、构建产物、压缩/二进制、
-// 生成代码等。这些文件会计入统计和文件清单，但只在清单里打 [generated/lock] 标签，
-// 提示 agent 不必花预算逐行查看（除非有可疑点）。
-function isLowValueFile(path) {
-  const p = path.toLowerCase();
-  if (/(^|\/)(node_modules|vendor|dist|build|out|target|__pycache__|\.git|coverage|\.next|\.nuxt)\//.test(p)) return true;
-  if (/(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|composer\.lock|go\.sum|cargo\.lock|gemfile\.lock|poetry\.lock)$/.test(p)) return true;
-  if (/\.(min\.(js|css)|map|lock|sum)$/.test(p)) return true;
-  if (/\.(png|jpe?g|gif|svg|ico|webp|bmp|pdf|zip|tar|gz|tgz|rar|7z|woff2?|ttf|eot|mp[34]|webm|wasm|class|jar|so|dylib|dll|exe)$/.test(p)) return true;
-  return false;
-}
-
-// 计算本次审查范围内的提交区间与文件改动统计（不生成补丁文本）。
-// 适配层绝不把 diff 内容塞进 prompt：只给 base/head 两个提交与「+/- 行数 路径」的
-// 文件清单作为导航，具体改动由 agent 用自己的 bash/read/grep 工具逐文件查看，
-// 避免上万行 diff 一次性灌入上下文导致模型零输出/失败。
 // 解析审查护栏：优先用后台配置（input.config.limits），其次环境变量，最后内置默认。
 // limits 在 Go 侧已 Normalize，这里再兜底一次以兼容直接调用 pi-agent 的场景。
 function resolveLimits(input) {
@@ -439,59 +423,21 @@ function diffForReview(src, input) {
   const headTime = safeIsoTime(src, head);
   const baseTime = rangeStart ? safeIsoTime(src, rangeStart) : "";
   const numstat = git(src, ["diff", "--numstat", base, head]);
-  const files = [];
   let filesChanged = 0, additions = 0, deletions = 0;
   for (const line of numstat.split("\n")) {
     if (!line.trim()) continue;
     const parts = line.split("\t");
-    const a = parts[0], d = parts[1], path = parts.slice(2).join("\t"); // 含重命名时 path 可能带 tab
+    const a = parts[0], d = parts[1];
     filesChanged++;
-    const add = a === "-" ? 0 : Number(a) || 0;
-    const del = d === "-" ? 0 : Number(d) || 0;
-    additions += add; deletions += del;
-    files.push({ path, add, del, binary: a === "-" });
+    additions += a === "-" ? 0 : Number(a) || 0;
+    deletions += d === "-" ? 0 : Number(d) || 0;
   }
 
-  // 文件数上限：时间窗口内改动文件仍可能很多（例如大功能分支、一次合并）。
-  // 审查过久会拖垮流水线，因此超过上限时只保留「最近改动」的一批文件进入审查清单。
-  // 最近 = 该文件在 base..head 内最后一次被提交的时间（越靠 head 越新），其余文件的
-  // 增删统计仍计入总数，但不要求 AI 逐一审（在 summary 中说明抽样）。
+  // 文件数上限：仅用于统计与预算提醒，不再预筛或内联文件清单，由 agent 按需探索。
   const maxFiles = limits.maxFiles;
-  let filesLimited = false;
-  let reviewFiles = files;
-  if (maxFiles > 0 && files.length > maxFiles) {
-    filesLimited = true;
-    for (const f of files) {
-      try {
-        f.lastChanged = Number(git(src, ["log", "-1", "--format=%ct", `${base}..${head}`, "--", f.path])) || 0;
-      } catch {
-        f.lastChanged = 0;
-      }
-    }
-    // 最近修改优先；二进制/锁文件降权（能不占用配额就不占）。
-    files.sort((x, y) => {
-      const lx = x.binary || isLowValueFile(x.path) ? 1 : 0;
-      const ly = y.binary || isLowValueFile(y.path) ? 1 : 0;
-      if (lx !== ly) return lx - ly;
-      return (y.lastChanged || 0) - (x.lastChanged || 0);
-    });
-    reviewFiles = files.slice(0, maxFiles);
-  }
-
-  // 文件清单（含每个文件 +/-），提供给 agent 作为导航地图；
-  // 超过文件数上限时只列出被抽中的最近改动文件，并标注总数，这只是路径与行数元数据。
-  // 单文件改动过大时标注 [大改动]：agent 若对这类文件直接 git diff，默认上下文会让
-  // 输出再翻几倍，一次灌爆上下文，必须按 prompt 里的分段方法查看。
-  const BIG_FILE_CHURN = 400;
-  const fmtLine = (f) => {
-    let tag = "";
-    if (f.binary) tag = " [binary]";
-    else if (isLowValueFile(f.path)) tag = " [generated/lock]";
-    else if (f.add + f.del >= BIG_FILE_CHURN) tag = " [大改动:必须分段查看]";
-    return `${f.add.toString().padStart(6)} ${f.del.toString().padStart(6)}  ${f.path}${tag}`;
-  };
-  const fileList = reviewFiles.map(fmtLine).join("\n");
-  const omittedFiles = Math.max(0, filesChanged - reviewFiles.length);
+  const filesLimited = maxFiles > 0 && filesChanged > maxFiles;
+  const reviewFileCount = filesLimited ? maxFiles : filesChanged;
+  const omittedFiles = Math.max(0, filesChanged - reviewFileCount);
 
   // head 提交标题（commit message 首行）：无 PR 的 push 审查用它作为「做了什么功能」的描述。
   let commitSubject = "";
@@ -500,9 +446,9 @@ function diffForReview(src, input) {
   } catch { commitSubject = ""; }
 
   return {
-    head, base, filesChanged, additions, deletions, fileList, commitAuthor, commitSubject,
+    head, base, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
-    maxFiles, filesLimited, omittedFiles, reviewFileCount: reviewFiles.length,
+    maxFiles, filesLimited, omittedFiles, reviewFileCount,
   };
 }
 
@@ -601,34 +547,18 @@ async function main() {
     noContextFiles: true,   // 不加载被审仓库内的 AGENTS.md / CLAUDE.md
     additionalSkillPaths: [join(__dirname, "skills")],
     systemPrompt: [
-      "你是一名严谨的资深代码审查员，运行在 CI 环境中，对一次代码提交做只读审查。",
-      "你既是代码质量审查员，也是功能验收者：不仅找代码缺陷，还要先弄清这次改动要实现什么功能，",
-      "并判断该功能是否被正确、完整地实现（业务逻辑分支、边界与异常路径、状态流转、接口契约、前后端字段一致）。",
-      "你不能修改代码，只能阅读、搜索、运行只读的 shell 命令（如 git diff / git show）。",
-      "",
-      "工作目录就是被审仓库，当前已 checkout 到待审提交。",
-      "审查必须逐步进行：任务只会告诉你 base 与 head 两个提交以及文件清单，不会把 diff 内容直接给你。",
-      "你需要自己用 `git diff <base> <head> -- <path>` 逐文件查看改动，用 read/grep 阅读上下文，",
-      "绝不要一次性 `git diff` 整个范围或用 cat 读取大文件，以免上下文爆炸。",
-      "请遵循 code-review 技能（/skill:code-review）的流程，",
-      "最后必须调用 submit_report 工具提交一份结构化报告。",
+      "你是一名资深代码审查员，在 CI 环境中对已 checkout 的代码提交做只读审查，同时验收功能是否正确完整实现。",
+      "你只能使用只读工具（read/grep/find/ls/bash），不要修改代码或执行写入命令。",
+      "请自行按需查看改动（先看统计，再逐文件看 diff/上下文），不要一次性输出整个仓库的 diff。",
+      "遵循 code-review 技能（/skill:code-review）完成审查，最后调用 submit_report 提交结构化报告。",
       "",
       "硬性要求：",
-      "1. 必须且只能调用一次 submit_report，调用后立即结束，不要做其他操作。",
-      "2. findings 的 category 必须取自给定维度的 key（dimension key），否则该问题不计入扣分。",
-      "3. severity 只能是 critical | high | medium | low | info；info 不扣分。",
-      "4. 评分 0-100，按每个维度的「评分标准描述」独立打分；没有问题给高分，问题要在 rationale 中说明。",
-      "5. 只报告真实、可定位的问题；每个 finding 的 file_path/line 必须准确。",
-      "6. findings 必须覆盖功能层面的问题：业务逻辑错误、条件/分支写反、漏处理边界或异常路径、",
-      "   功能未按 PR/commit 意图完整实现、接口契约或字段不一致等；不要只报代码风格与安全问题。",
-      "7. summary 用中文：第一句必须是「本次改动实现了什么功能」的一句话概括（供自动生成工作日报使用，",
-      "   例如「本次改动实现了订单数据导出功能，支持按时间范围筛选并异步下载」），随后再概述质量与主要问题。",
-      "8. features 必须列出本次代码改动实际完成的功能/工作项（平台据此统计每人完成的功能数，以代码为准，",
-      "   不看 PR 数也不看 commit 数）：一个相对独立、可交付的功能点或缺陷修复算一条，通常 1~5 条；",
-      "   必须根据你读到的代码改动判断，不要照抄 PR/commit 标题，也不要把同一个功能按文件/函数拆成多条；",
-      "   纯重构、配置调整、依赖升级等没有功能变化的改动不用列。每条给 title（一句话功能名，中文）、",
-      "   可选 detail（实现要点/范围一句话）、可选 author（主要负责人的 git 提交邮箱，可用 git log/blame 判断，",
-      "   多人协作时归给主要实现者，无法判断就留空）。",
+      "1. 必须且只能调用一次 submit_report，调用后立即结束。",
+      "2. findings 的 category 必须取自给定维度 key，severity 只能是 critical | high | medium | low | info（info 不扣分）。",
+      "3. 按每个维度评分标准独立打分（0-100），并在 rationale 中说明依据。",
+      "4. 只报告真实、可定位的问题，file_path/line 必须准确；覆盖功能/业务逻辑/边界/异常/接口契约问题，不要只报风格。",
+      "5. summary 用中文，第一句必须是「本次改动实现了什么功能」的一句话概括，随后概述质量与主要问题。",
+      "6. features 列出本次实际完成的功能/工作项（1~5 条，按代码判断，不照抄标题；纯重构/配置/依赖调整可不列），每条含 title、可选 detail、可选 author（git 提交邮箱）。",
     ].join("\n"),
     extensionFactories: [(pi) => {
       pi.registerTool({
@@ -681,8 +611,13 @@ async function main() {
   });
   await resourceLoader.reload();
 
+  const ctxWindow = model.contextWindow || 64000;
   const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: false },
+    compaction: {
+      enabled: true,
+      reserveTokens: Math.min(16384, Math.floor(ctxWindow * 0.25)),
+      keepRecentTokens: Math.min(20000, Math.floor(ctxWindow * 0.35)),
+    },
     retry: { enabled: true, maxRetries: 2 },
   });
 
@@ -707,7 +642,6 @@ async function main() {
 
   const prompt = [
     `# 审查任务`,
-    ``,
     `- 仓库：${input.clone_url}`,
     `- 待审提交：${diff.head}`,
     `- 基线：${diff.base}`,
@@ -716,57 +650,15 @@ async function main() {
     `## 评分维度（findings.category 必须使用这些 key）`,
     dimText,
     ``,
-    `## 文件改动清单（共 ${diff.filesChanged} 个文件，+${diff.additions} / -${diff.deletions}${diff.filesLimited ? `，本次只列出最近改动的 ${diff.reviewFileCount} 个，其余 ${diff.omittedFiles} 个不在本次审查范围` : ""}）`,
-    "```",
-    diff.fileList,
-    "```",
-    diff.filesLimited
-      ? `> 文件数超过上限 ${diff.maxFiles}，平台已按「最近改动」抽样，**只审上面列出的文件**，不要去翻清单之外的文件。`
-      : "",
-    ``,
-    `## 如何查看改动（重要）`,
-    `上面只有文件路径和增删行数，**没有把代码内容贴给你**——这是刻意为之：`,
-    `审查必须一点一点进行，绝不要一次性读取整个 diff。请用你自己的工具逐文件查看：`,
-    `- 看某个文件改了什么：\`git diff ${diff.base} ${diff.head} -- <path>\``,
-    `- 看提交概览：\`git show --stat ${diff.head}\``,
-    `- 用 read 读取改动周边的上下文、grep 查找调用点，确认问题是否真实。`,
-    `- **禁止**直接执行不带路径的 \`git diff ${diff.base} ${diff.head}\` 或 \`git show ${diff.head}\`：那会一次性吐出全部改动。`,
-    ``,
-    `**单文件改动也可能很大**（清单中标注「大改动」、或增删合计超过约 300 行的文件）。`,
-    `直接 \`git diff\` 会带上下文、输出再翻数倍，一次就能撑爆上下文导致审查失败。这类文件必须：`,
-    `- 先只看变更行：\`git diff --unified=0 ${diff.base} ${diff.head} -- <path>\`（不输出上下文，行数最接近实际增删）；`,
-    `- 仍然太长就分段看，每次输出不超过约 200 行：\`git diff --unified=0 ${diff.base} ${diff.head} -- <path> | sed -n '1,200p'\`，再换 201,400p …；`,
-    `- read 不要整读大文件：先 grep 定位行号再读周边，或按行范围读（单次 ≤ 200 行）；`,
-    `- 任何命令发现输出超长，后续一律加 \`| head -200\` 之类的限制；宁可多看几段，也不要让一次输出超过约 200 行。`,
-    `- 超大文件（如超千行）只需抽查安全/核心逻辑相关的改动段，不必逐行看完，在 summary 中注明该文件为抽查。`,
+    `## 范围与预算`,
+    `- 改动规模：${diff.filesChanged} 个文件，+${diff.additions} / -${diff.deletions}${diff.filesLimited ? `（文件较多，请优先审查核心源码文件，跳过锁文件/生成文件/二进制文件）` : ""}`,
+    `- 预算上限：最多深入 ${budget.files} 个文件、约 ${budget.toolCalls} 次工具调用、墙钟约 ${Math.round(timeoutSec / 60)} 分钟`,
     codegraphReady
-      ? [
-          ``,
-          `## 用 codegraph 精确定位（优先，可大幅减少检索）`,
-          `仓库已建好 codegraph 索引。当你需要理解一个函数/方法/类的来源、调用方、实现或影响范围时，**优先用 codegraph，不要先 grep 全库**：`,
-          `- \`codegraph explore "<符号或问题>"\`：一次返回相关符号的逐行源码 + 它们之间的调用路径，相当于一次精准的多文件检索。`,
-          `- \`codegraph node "<符号名>"\`：看某个符号的源码及其调用者/被调用者。`,
-          `- \`codegraph callers "<符号>"\`：只查谁调用了它。`,
-          `典型流程：在某个改动文件里看到关键调用 → \`codegraph node/explore\` 定位定义和调用方 → 只对确需细看的少数文件用 \`git diff\`/\`read\`。codegraph 已给出的源码块不要再重复 read。`,
-        ].join("\n")
+      ? `- 代码索引：已就绪，可用 \`codegraph explore/node/callers "<符号>"\` 快速定位定义与调用关系`
       : "",
     ``,
-    `## 工作量上限（必须遵守，避免审查过久）`,
-    `本次审查**墙钟最多约 ${Math.round(timeoutSec / 60)} 分钟**，你**最多深入查看 ${budget.files} 个源码文件**、**最多发起约 ${budget.toolCalls} 次工具调用**。到任一上限就必须立即收束并提交报告——平台会在超时/超调用数时强制中断，届时你只能凭已掌握的信息交卷，所以请提前规划，不要把时间耗在反复读同一处。`,
-    `- 平台已完成时间窗口与文件数的收窄（见上方清单说明），不要自行扩大范围。`,
-    `- 先花少量工具调用确定范围（1~2 次 \`git diff --stat\` / 按目录看），再把预算花在最值得看的文件上。`,
-    `- 选择文件的优先级：安全/鉴权/加密相关 > 核心业务逻辑与数据处理 > SQL/事务/并发 > 接口契约/配置 > 其它。`,
-    `- 标记 [generated/lock] 的依赖锁、构建产物、压缩文件不要逐行看，summary 里点一句即可；[binary] 直接跳过。`,
-    `- 没看的文件不要编造问题。findings 必须来自你实际读过的代码，file_path/line 准确。`,
-    `- 到达预算/时间上限时，立即调用 submit_report，并在 summary 说明本次抽样/时间窗口覆盖范围（如「窗口内共 X 个文件，审查了最近改动的 Y 个」）。`,
-    ``,
-    `审查步骤：`,
-    `1. \`git diff --stat ${diff.base} ${diff.head}\` 掌握全貌。`,
-    `2. 按优先级挑出最多 ${budget.files} 个清单内文件，逐个 \`git diff ... -- <path>\`，必要时 read 上下文 / grep 调用点。`,
-    `3. 工具调用接近 ${budget.toolCalls} 次、或感觉时间将尽时停止探索，调用 submit_report。`,
-    ``,
-    `提交前别忘了 features：根据你实际看过的代码，列出本次改动完成的功能/工作项（一个独立可交付的功能或缺陷修复一条，通常 1~5 条），这是平台统计每人功能产出的依据。`,
-    `请按 code-review 技能完成审查，并调用 submit_report 提交报告。`,
+    `先用 \`git diff --stat ${diff.base} ${diff.head}\` 了解改动范围，再按需用 \`git diff ${diff.base} ${diff.head} -- <path>\`、\`read\`、\`grep\` 逐文件查看（不要一次性跑全仓库 \`git diff\`）。`,
+    `完成或接近预算/时间上限时立即调用 submit_report（别忘了填写 features），未查看的部分不要编造并在 summary 中说明。`,
   ].filter(Boolean).join("\n");
 
   let lastDelta = "";
@@ -894,9 +786,13 @@ async function main() {
       sessionErrors.push(event.finalError || "unknown");
     } else if (event.type === "compaction_start") {
       process.stderr.write(`[warn] 上下文较长，正在压缩（reason=${event.reason}）…\n`);
-    } else if (event.type === "compaction_end" && event.errorMessage) {
-      process.stderr.write(`[warn] 上下文压缩失败：${event.errorMessage}\n`);
-      sessionErrors.push(event.errorMessage);
+    } else if (event.type === "compaction_end") {
+      if (event.errorMessage) {
+        process.stderr.write(`[warn] 上下文压缩失败：${event.errorMessage}\n`);
+        sessionErrors.push(event.errorMessage);
+      } else if (!event.aborted) {
+        process.stderr.write(`[stage] 上下文自动压缩完成（reason=${event.reason}，压缩前约 ${event.result?.tokensBefore ?? "?"} tokens）\n`);
+      }
     } else if (event.type === "warning") {
       const m = event.message || event.warning || "";
       if (m) process.stderr.write(`[warn] ${m}\n`);
@@ -952,6 +848,7 @@ async function main() {
     }
   }
   clearTimer();
+  const sessionTokens = session.getSessionStats()?.tokens?.total || 0;
   session.dispose();
 
   if (!submitted) {
@@ -1005,7 +902,7 @@ async function main() {
       // 是否因墙钟超时被强制收束。
       timed_out: timeoutAborted,
     },
-    tokens_used: submitted.tokens_used ?? 0,
+    tokens_used: sessionTokens || submitted.tokens_used || 0,
     // 适配层不再内联/截断 diff，agent 可自行查看完整提交区间，故恒为 false。
     truncated: false,
     // 被审 commit 的真正作者（取自 git 元数据），供服务端按人聚合评分。

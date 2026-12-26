@@ -66,7 +66,7 @@ export default function AuthorsStatsPage() {
 
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={6}><Card><Statistic title="作者数" value={items.length} loading={isLoading} /></Card></Col>
-        <Col span={6}><Card><Statistic title="完成功能总数（AI 识别）" value={totals.features} loading={isLoading} /></Card></Col>
+        <Col span={6}><Card><Statistic title="完成功能（AI 去重）" value={totals.features} loading={isLoading} /></Card></Col>
         <Col span={6}><Card><Statistic title="代码变动（+/-）" value={`+${totals.add} / -${totals.del}`} loading={isLoading} /></Card></Col>
         <Col span={6}><Card><Statistic title="问题总数" value={totals.findings} valueStyle={{ color: totals.findings > 0 ? '#cf1322' : undefined }} loading={isLoading} /></Card></Col>
       </Row>
@@ -102,7 +102,7 @@ export default function AuthorsStatsPage() {
                 </span>
               ),
             },
-            { title: '完成功能', dataIndex: 'feature_count', width: 100, sorter: (a, b) => a.feature_count - b.feature_count },
+            { title: '完成功能（AI 去重）', dataIndex: 'feature_count', width: 140, sorter: (a, b) => a.feature_count - b.feature_count },
             {
               title: '平均分', dataIndex: 'avg_total', width: 110, sorter: (a, b) => a.avg_total - b.avg_total,
               render: (v: number) => <span style={{ color: scoreColor(v), fontWeight: 600 }}>{v.toFixed(1)}</span>,
@@ -143,7 +143,7 @@ export default function AuthorsStatsPage() {
         {detail && (
           <>
             <Descriptions column={2} bordered size="small" title="汇总">
-              <Descriptions.Item label="完成功能数（AI 识别）">{detail.summary.feature_count}</Descriptions.Item>
+              <Descriptions.Item label="完成功能（AI 去重）">{detail.summary.feature_count}</Descriptions.Item>
               <Descriptions.Item label="平均分">
                 <span style={{ color: scoreColor(detail.summary.avg_total), fontWeight: 600 }}>{detail.summary.avg_total.toFixed(1)}</span>
               </Descriptions.Item>
@@ -167,7 +167,36 @@ export default function AuthorsStatsPage() {
               })}
             </Card>
 
-            <Card title="最近完成功能" size="small" style={{ marginTop: 16 }}>
+            <Card title="实际完成功能（AI 跨仓去重）" size="small" style={{ marginTop: 16 }}>
+              {!detail.features || detail.features.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已归并功能" /> : (
+                <Table
+                  rowKey="id" size="small" pagination={false}
+                  dataSource={detail.features}
+                  columns={[
+                    {
+                      title: '功能', dataIndex: 'title',
+                      render: (v: string, r: any) => (
+                        <div>
+                          <div style={{ fontWeight: 500 }}>{v}</div>
+                          {r.detail && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.detail}</Typography.Text>}
+                        </div>
+                      ),
+                    },
+                    { title: '涉及仓库', dataIndex: 'repo_names', width: 120 },
+                    {
+                      title: '关联审查', dataIndex: 'review_ids', width: 80,
+                      render: (v: string) => v ? v.split(',').filter(Boolean).length : 0,
+                    },
+                    {
+                      title: '完成时间', dataIndex: 'last_at', width: 95,
+                      render: (v: string) => v ? String(v).slice(0, 10) : '',
+                    },
+                  ]}
+                />
+              )}
+            </Card>
+
+            <Card title="最近审查记录" size="small" style={{ marginTop: 16 }}>
               {detail.recent.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无" /> : (
                 <Table
                   rowKey="id" size="small" pagination={false}

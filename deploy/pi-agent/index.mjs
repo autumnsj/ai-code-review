@@ -630,7 +630,7 @@ async function main() {
       "3. 按每个维度评分标准独立打分（0-100），并在 rationale 中说明依据。",
       "4. 只报告真实、可定位的问题，file_path/line 必须准确；覆盖功能/业务逻辑/边界/异常/接口契约问题，不要只报风格。",
       "5. summary 用中文，第一句必须是「本次改动实现了什么功能」的一句话概括，随后概述质量与主要问题。",
-      "6. features 列出本次实际完成的功能/工作项（1~5 条，按代码判断，不照抄标题；纯重构/配置/依赖调整可不列），每条含 title、可选 detail、可选 author（git 提交邮箱）。",
+      "6. features 仅列出本次真正新增或明显升级的业务功能/完整需求（0~5 条，大多数提交应留空 []）；零散 bugfix、UI/图标微调、纯子模块指针同步、Merge 提交、纯重构/配置/依赖/文档及 copied_import 一律返回空数组 []；同一功能不要拆成多条；每条含 title、可选 detail、可选 author（git 提交邮箱）。",
       "7. 判断代码来源 change_origin：若为复制/搬运已有项目、首次导入仓库、脚手架/模板生成、第三方代码引入，或批量删除旧目录/拆库移出，填 copied_import（并给简短中文原因 change_origin_reason，features 留空）；若大部分为复制/导入但夹杂少量作者自写/修改文件，填 mixed（并在 authored_files 列出自写/修改的仓库相对路径）；正常新写代码或修复填 new_code。",
     ].join("\n"),
     extensionFactories: [(pi) => {
@@ -664,9 +664,9 @@ async function main() {
           })),
           strengths: Type.Optional(Type.Array(Type.String())),
           risks: Type.Optional(Type.Array(Type.String())),
-          // features 是 AI 看代码后判断的「本次实际完成的功能/工作项」，平台据此统计每人功能数。
+          // features 是 AI 看代码后判断的「本次真正新增/升级的业务功能」，平台据此按人统计并跨仓去重。
           features: Type.Array(Type.Object({
-            title: Type.String({ description: "功能名：一句话说清这个功能/修复做了什么（中文，如「订单导出：支持按时间范围筛选并异步下载」）" }),
+            title: Type.String({ description: "功能名：一句话说清新增或明显升级的独立业务功能（中文）；零散 bugfix/UI微调/子模块指针同步/Merge/纯重构/配置/文档不要列入（留空数组 []），同一功能勿拆多条" }),
             detail: Type.Optional(Type.String({ description: "实现要点/范围一句话补充，可空" })),
             author: Type.Optional(Type.String({ description: "主要实现者的 git 提交邮箱（用 git log/blame 判断）；无法判断留空" })),
           })),

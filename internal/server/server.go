@@ -119,10 +119,11 @@ type AuthorSummary struct {
 	LastReviewed  string  `json:"last_reviewed"`
 }
 
-// AuthorDetail 单个作者明细：汇总 + 最近审查。
+// AuthorDetail 单个作者明细：汇总 + AI 去重后的实际功能 + 最近审查。
 type AuthorDetail struct {
-	Summary AuthorSummary `json:"summary"`
-	Recent  []any         `json:"recent"`
+	Summary  AuthorSummary         `json:"summary"`
+	Features []store.AuthorFeature `json:"features"`
+	Recent   []any                 `json:"recent"`
 }
 
 // StatsProvider 提供作者维度统计。
@@ -133,6 +134,7 @@ type StatsProvider interface {
 	// avg_total/avg_arch/avg_quality/avg_security/avg_maint），value 为该指标降序的作者列表。
 	Leaderboard(ctx context.Context, days int, repoID int64, limit int) (map[string][]AuthorSummary, error)
 	GetAuthor(ctx context.Context, author string, days int, repoID int64) (*AuthorDetail, error)
+	TriggerFeatureSync(force bool) bool
 }
 
 // ReportSettingsProvider 定时日报/周报配置读写、预览与立即发送。
@@ -248,6 +250,7 @@ func (s *Server) Router() *gin.Engine {
 		authed.GET("/stats/authors", s.listAuthorStats)
 		authed.GET("/stats/leaderboard", s.leaderboard)
 		authed.GET("/stats/authors/:author", s.getAuthorStats)
+		authed.POST("/stats/features/sync", s.syncAuthorFeatures)
 	}
 
 	// 静态资源 + SPA fallback

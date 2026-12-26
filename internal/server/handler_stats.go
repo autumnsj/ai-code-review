@@ -68,3 +68,21 @@ func (s *Server) getAuthorStats(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, detail)
 }
+
+// POST /api/admin/stats/features/sync?force=true
+func (s *Server) syncAuthorFeatures(c *gin.Context) {
+	if s.stats == nil {
+		c.JSON(http.StatusOK, gin.H{"started": false})
+		return
+	}
+	force := c.Query("force") == "true" || c.Query("force") == "1"
+	if !force {
+		var body struct {
+			Force bool `json:"force"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		force = body.Force
+	}
+	started := s.stats.TriggerFeatureSync(force)
+	c.JSON(http.StatusOK, gin.H{"started": started})
+}

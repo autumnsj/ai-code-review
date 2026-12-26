@@ -1,11 +1,23 @@
 import { http } from './client'
 
+export interface AuthorFeature {
+  id: number
+  author: string
+  period: string
+  title: string
+  detail: string
+  repo_names: string
+  review_ids: string
+  first_at: string
+  last_at: string
+}
+
 export interface AuthorSummary {
   author: string
   display_name: string
   team: string
   review_count: number
-  /** AI 看代码判断的功能/工作项数（老数据按每条审查 1 个回退） */
+  /** AI 跨提交/跨仓库归并去重后的实际功能数 */
   feature_count: number
   avg_total: number
   avg_arch: number
@@ -28,6 +40,7 @@ export interface AuthorSummary {
 
 export interface AuthorDetail {
   summary: AuthorSummary
+  features?: AuthorFeature[]
   recent: Array<{
     id: number
     title: string
@@ -49,4 +62,6 @@ export const statsApi = {
     http.get<{ boards: LeaderboardBoards }>('/api/admin/stats/leaderboard', { params }).then(r => r.data.boards),
   getAuthor: (author: string, params: { days?: number; repo_id?: number }) =>
     http.get<AuthorDetail>(`/api/admin/stats/authors/${encodeURIComponent(author)}`, { params }).then(r => r.data),
+  syncFeatures: (force = false) =>
+    http.post<{ started: boolean }>('/api/admin/stats/features/sync', { force }).then(r => r.data),
 }

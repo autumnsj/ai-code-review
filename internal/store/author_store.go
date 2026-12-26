@@ -53,7 +53,7 @@ type AuthorStats struct {
 	DisplayName   string    `json:"display_name"`
 	Team          string    `json:"team"`
 	ReviewCount   int64     `json:"review_count"`
-	// FeatureCount 是 AI 看代码判断出的功能/工作项总数（老数据 feature_count=0 按每条 1 回退）。
+	// FeatureCount 是 AI 跨提交/跨仓库归并去重后的实际业务功能数。
 	FeatureCount  int64     `json:"feature_count"`
 	AvgTotal      float64   `json:"avg_total"`
 	AvgArch       float64   `json:"avg_arch"`
@@ -105,14 +105,14 @@ var authorSortColumns = map[string]string{
 // 数据源为 review_author_reports（按 git blame 归属拆分后的个人报告）：
 // 多作者推送会为每位参与者贡献一行，评分/问题数/改动量都是该作者自己的。
 // 单次单作者审查同样会落一条作者报告，统计口径一致。
-const authorSelect = `
+const authorSelectFmt = `
 	SELECT
 		rar.author,
 		COALESCE(MAX(a.display_name),'')                  AS display_name,
 		COALESCE(MAX(a.team),'')                          AS team,
 		COUNT(*)                                          AS review_count,
-		-- 功能数取 AI 判断的 feature_count；老数据（0）按「一条作者报告 = 1 个功能」回退。
-		COALESCE(SUM(CASE WHEN rar.feature_count > 0 THEN rar.feature_count ELSE 1 END),0) AS feature_count,
+		-- 功能数取 AI 跨提交/跨仓库归并去重后的实际功能数（不再把 0 兜底为 1）。
+		COALESCE(MAX(af.feature_count),0)                 AS feature_count,
 		COALESCE(AVG(rar.score_total),0)                 AS avg_total,
 		COALESCE(AVG(rar.score_arch),0)                  AS avg_arch,
 		COALESCE(AVG(rar.score_quality),0)               AS avg_quality,
@@ -133,6 +133,12 @@ const authorSelect = `
 	FROM review_author_reports rar
 	JOIN reviews rv ON rv.id = rar.review_id
 	LEFT JOIN authors a ON LOWER(a.git_login) = LOWER(rar.author)
+	LEFT JOIN (
+		SELECT LOWER(author) AS author, COUNT(*) AS feature_count
+		FROM author_features
+		WHERE 1=1%s
+		GROUP BY LOWER(author)
+	) af ON af.author = LOWER(rar.author)
 	WHERE rv.status='succeeded' AND rar.author<>''`
 
 // ListAuthorStats 按作者聚合统计。
@@ -174,11 +180,23 @@ func (s *Store) GetAuthorStats(ctx context.Context, f AuthorFilter) (*AuthorStat
 	return scanAuthorStats(row.Scan)
 }
 
-// buildAuthorQuery 构造 WHERE 子句与参数。
+// buildAuthorQuery 构造 WHERE 子句与参数（先子查询参数，再外层 WHERE 参数）。
 func (s *Store) buildAuthorQuery(f AuthorFilter) (string, []any) {
+	var afWhere strings.Builder
+	afArgs := []any{}
+	if f.Days > 0 {
+		afWhere.WriteString(" AND last_at >= ?")
+		afArgs = append(afArgs, time.Now().Add(-time.Duration(f.Days)*24*time.Hour))
+	}
+	if f.RepoID > 0 {
+		afWhere.WriteString(" AND repo_ids LIKE ?")
+		afArgs = append(afArgs, fmt.Sprintf("%%,%d,%%", f.RepoID))
+	}
+
 	var b strings.Builder
-	b.WriteString(authorSelect)
-	args := []any{}
+	b.WriteString(fmt.Sprintf(authorSelectFmt, afWhere.String()))
+	args := make([]any, 0, len(afArgs)+4)
+	args = append(args, afArgs...)
 	if f.Days > 0 {
 		b.WriteString(" AND rv.finished_at >= ?")
 		args = append(args, time.Now().Add(-time.Duration(f.Days)*24*time.Hour))

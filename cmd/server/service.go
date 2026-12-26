@@ -11,24 +11,28 @@ import (
 
 	"github.com/ai-code-review/aicr/internal/autosync"
 	"github.com/ai-code-review/aicr/internal/domain"
+	"github.com/ai-code-review/aicr/internal/featuresync"
 	"github.com/ai-code-review/aicr/internal/platform"
 	"github.com/ai-code-review/aicr/internal/queue"
 	"github.com/ai-code-review/aicr/internal/report"
 	"github.com/ai-code-review/aicr/internal/server"
 	"github.com/ai-code-review/aicr/internal/store"
+	"go.uber.org/zap"
 )
 
 // adminService 装配手动触发、任务管理与 dashboard，供 HTTP 层调用。
 type adminService struct {
-	store     *store.Store
-	enq       *reviewEnqueuer
-	reportSvc *report.Service
-	sched     *queue.Scheduler
-	autosync  *autosync.Service
+	store       *store.Store
+	enq         *reviewEnqueuer
+	reportSvc   *report.Service
+	sched       *queue.Scheduler
+	autosync    *autosync.Service
+	featuresync *featuresync.Service
+	log         *zap.Logger
 }
 
-func newAdminService(st *store.Store, enq *reviewEnqueuer, reportSvc *report.Service, sched *queue.Scheduler, autoSync *autosync.Service) *adminService {
-	return &adminService{store: st, enq: enq, reportSvc: reportSvc, sched: sched, autosync: autoSync}
+func newAdminService(st *store.Store, enq *reviewEnqueuer, reportSvc *report.Service, sched *queue.Scheduler, autoSync *autosync.Service, featureSync *featuresync.Service, log *zap.Logger) *adminService {
+	return &adminService{store: st, enq: enq, reportSvc: reportSvc, sched: sched, autosync: autoSync, featuresync: featureSync, log: log}
 }
 
 func (s *adminService) SyncCredential(ctx context.Context, credID int64, forceWebhook bool) (*autosync.SyncResult, error) {
@@ -320,8 +324,33 @@ func (s *adminService) GetAuthor(ctx context.Context, author string, days int, r
 			Additions: r.Additions, Deletions: r.Deletions, FinishedAt: fin,
 		})
 	}
+	features, err := s.store.ListAuthorFeatures(ctx, author, days, repoID, 50)
+	if err != nil {
+		return nil, err
+	}
 	summary := toAuthorSummary(a)
-	return &server.AuthorDetail{Summary: summary, Recent: items}, nil
+	return &server.AuthorDetail{Summary: summary, Features: features, Recent: items}, nil
+}
+
+// TriggerFeatureSync 异步触发一次 AI 功能归并去重。
+func (s *adminService) TriggerFeatureSync(force bool) bool {
+	if s.featuresync == nil {
+		return false
+	}
+	go func() {
+		res, err := s.featuresync.SyncPending(context.Background(), force)
+		if err != nil {
+			s.log.Warn("manual featuresync failed", zap.Error(err))
+			return
+		}
+		s.log.Info("manual featuresync done",
+			zap.Bool("already_running", res.AlreadyRunning),
+			zap.Int("synced", res.SyncedBuckets),
+			zap.Int("skipped", res.SkippedBuckets),
+			zap.Int("failed", res.FailedBuckets),
+			zap.Int("features_saved", res.FeaturesSaved))
+	}()
+	return true
 }
 
 func toAuthorSummary(a *store.AuthorStats) server.AuthorSummary {

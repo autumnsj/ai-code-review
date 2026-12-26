@@ -371,20 +371,24 @@ function authorDiffStats(src, base, head, allowedFiles = null) {
   return out;
 }
 
-// 统计区间内提交数与单笔提交峰值（文件数/新增行），辅助判断是否为一次性批量导入。
+// 统计区间内提交数与单笔提交峰值（文件数/新增行/变动行），辅助判断是否为一次性批量导入或批量清理。
 function commitBurstStats(src, base, head) {
   let commitCount = 0;
   let maxCommitFiles = 0;
   let maxCommitAdditions = 0;
+  let maxCommitChurn = 0;
   try {
     const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
     const out = git(src, ["log", "--format=commit:%H", "--numstat", range]);
     let curFiles = 0;
     let curAdd = 0;
+    let curDel = 0;
     const flush = () => {
       if (commitCount === 0) return;
       if (curFiles > maxCommitFiles) maxCommitFiles = curFiles;
       if (curAdd > maxCommitAdditions) maxCommitAdditions = curAdd;
+      const curChurn = curAdd + curDel;
+      if (curChurn > maxCommitChurn) maxCommitChurn = curChurn;
     };
     for (const line of out.split("\n")) {
       if (line.startsWith("commit:")) {
@@ -392,20 +396,23 @@ function commitBurstStats(src, base, head) {
         commitCount++;
         curFiles = 0;
         curAdd = 0;
+        curDel = 0;
         continue;
       }
       if (!commitCount || !line.trim()) continue;
       const parts = line.split("\t");
       if (parts.length < 3) continue;
       const add = Number(parts[0]);
+      const del = Number(parts[1]);
       curFiles++;
       if (Number.isFinite(add)) curAdd += add;
+      if (Number.isFinite(del)) curDel += del;
     }
     flush();
   } catch {
     /* 忽略：无法读取提交峰值时仍依赖 AI 语义判定 */
   }
-  return { commitCount, maxCommitFiles, maxCommitAdditions };
+  return { commitCount, maxCommitFiles, maxCommitAdditions, maxCommitChurn };
 }
 
 // 解析审查护栏：优先用后台配置（input.config.limits），其次环境变量，最后内置默认。
@@ -513,7 +520,7 @@ function diffForReview(src, input) {
     head, base, isRootCommit: base === EMPTY_TREE, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
-    commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions,
+    commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions, maxCommitChurn: burst.maxCommitChurn,
   };
 }
 
@@ -624,7 +631,7 @@ async function main() {
       "4. 只报告真实、可定位的问题，file_path/line 必须准确；覆盖功能/业务逻辑/边界/异常/接口契约问题，不要只报风格。",
       "5. summary 用中文，第一句必须是「本次改动实现了什么功能」的一句话概括，随后概述质量与主要问题。",
       "6. features 列出本次实际完成的功能/工作项（1~5 条，按代码判断，不照抄标题；纯重构/配置/依赖调整可不列），每条含 title、可选 detail、可选 author（git 提交邮箱）。",
-      "7. 判断代码来源 change_origin：若为复制/搬运已有项目、首次导入仓库、脚手架/模板生成或第三方代码引入，填 copied_import（并给简短中文原因 change_origin_reason，features 留空）；若大部分为复制/导入但夹杂少量作者自写/修改文件，填 mixed（并在 authored_files 列出自写/修改的仓库相对路径）；正常新写代码或修复填 new_code。",
+      "7. 判断代码来源 change_origin：若为复制/搬运已有项目、首次导入仓库、脚手架/模板生成、第三方代码引入，或批量删除旧目录/拆库移出，填 copied_import（并给简短中文原因 change_origin_reason，features 留空）；若大部分为复制/导入但夹杂少量作者自写/修改文件，填 mixed（并在 authored_files 列出自写/修改的仓库相对路径）；正常新写代码或修复填 new_code。",
     ].join("\n"),
     extensionFactories: [(pi) => {
       pi.registerTool({
@@ -667,7 +674,7 @@ async function main() {
             Type.Literal("new_code"),
             Type.Literal("copied_import"),
             Type.Literal("mixed"),
-          ], { description: "代码来源：new_code（正常新写，默认）| copied_import（复制/导入项目、首次建仓批量导入、脚手架生成，不计入作者行数）| mixed（部分复制导入，仅统计 authored_files）" })),
+          ], { description: "代码来源：new_code（正常新写，默认）| copied_import（复制/导入项目、首次建仓批量导入、脚手架生成、批量删除旧目录/拆库移出，不计入作者行数）| mixed（部分复制导入，仅统计 authored_files）" })),
           change_origin_reason: Type.Optional(Type.String({ description: "当 change_origin 为 copied_import 或 mixed 时的简短中文说明" })),
           authored_files: Type.Optional(Type.Array(Type.String(), { description: "仅当 change_origin 为 mixed 时填写：作者实际编写或修改的仓库相对路径列表" })),
           tokens_used: Type.Optional(Type.Integer()),
@@ -726,7 +733,7 @@ async function main() {
     `## 范围与预算`,
     `- 改动规模：${diff.filesChanged} 个文件，+${diff.additions} / -${diff.deletions}${diff.filesLimited ? `（文件较多，请优先审查核心源码文件，跳过锁文件/生成文件/二进制文件）` : ""}`,
     diff.commitCount > 0
-      ? `- 提交分布：${diff.commitCount} 笔提交${diff.rangeStartAt && diff.headAt ? `（${fmtDate(diff.rangeStartAt)} ~ ${fmtDate(diff.headAt)}）` : ""}，单笔峰值 ${diff.maxCommitFiles} 文件 / +${diff.maxCommitAdditions} 行`
+      ? `- 提交分布：${diff.commitCount} 笔提交${diff.rangeStartAt && diff.headAt ? `（${fmtDate(diff.rangeStartAt)} ~ ${fmtDate(diff.headAt)}）` : ""}，单笔峰值 ${diff.maxCommitFiles} 文件 / 变动 ${diff.maxCommitChurn} 行（+${diff.maxCommitAdditions}）`
       : "",
     `- 预算上限：最多深入 ${budget.files} 个文件、约 ${budget.toolCalls} 次工具调用、墙钟约 ${Math.round(timeoutSec / 60)} 分钟`,
     codegraphReady
@@ -953,9 +960,9 @@ async function main() {
     if (diff.isRootCommit && (diff.filesChanged >= 10 || diff.additions >= 500)) {
       changeOrigin = "copied_import";
       if (!changeOriginReason) changeOriginReason = "仓库首次提交批量导入，不计入作者行数";
-    } else if (diff.maxCommitFiles >= 300 && diff.maxCommitAdditions >= 50000) {
+    } else if (diff.maxCommitFiles >= 300 && diff.maxCommitChurn >= 50000) {
       changeOrigin = "copied_import";
-      if (!changeOriginReason) changeOriginReason = "单笔提交批量导入超大代码库，不计入作者行数";
+      if (!changeOriginReason) changeOriginReason = "单笔提交批量导入或清理超大代码库，不计入作者行数";
     } else {
       changeOrigin = "new_code";
     }

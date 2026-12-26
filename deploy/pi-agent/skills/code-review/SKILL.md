@@ -41,7 +41,7 @@ description: 对一次 git 提交（base..head）做只读的 AI 代码审查，
      - `dimensions`：`{ [key]: { score, rationale } }`。
      - `findings`：问题数组。
      - `features`：根据代码判断的实际完成功能/工作项（通常 1~5 条，含 `title`、可选 `detail`、可选 `author` 提交邮箱；纯重构/配置/依赖调整或 `copied_import` 留空）。
-     - `change_origin`：`new_code`（正常新写/修复，默认）、`copied_import`（复制/搬运/首次批量导入/脚手架生成，不计入作者行数）或 `mixed`（大部分复制导入但含少量作者自写/修改文件）。
+     - `change_origin`：`new_code`（正常新写/修复，默认）、`copied_import`（复制/搬运/首次批量导入/脚手架生成/批量删除旧目录/拆库移出，不计入作者行数）或 `mixed`（大部分复制导入但含少量作者自写/修改文件）。
      - `change_origin_reason`：`copied_import` 或 `mixed` 时填写简短中文说明。
      - `authored_files`：仅 `mixed` 时填写作者实际编写/修改的仓库相对路径列表。
      - `strengths` / `risks`：可选字符串数组。

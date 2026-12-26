@@ -248,9 +248,12 @@ function fmtDate(iso) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+// 空树 hash：根提交无父提交时作为 diff 基线；传给 git log 时不能拼成 EMPTY_TREE..head。
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 // 读取某 commit 的作者提交时间（ISO 字符串）；失败或空树返回空串。
 function safeIsoTime(src, rev) {
-  if (!rev || rev === "4b825dc642cb6eb9a060e54bf8d69288fbee4904") return "";
+  if (!rev || rev === EMPTY_TREE) return "";
   try {
     const unix = Number(git(src, ["log", "-1", "--format=%ct", rev]));
     if (Number.isFinite(unix) && unix > 0) return new Date(unix * 1000).toISOString();
@@ -291,11 +294,29 @@ function blameLine(src, head, file, line) {
   }
 }
 
+// 将 git --numstat 输出的路径（含重命名格式）归一化为仓库相对路径。
+function resolveNumstatPath(raw) {
+  let s = String(raw || "").trim();
+  const brace = s.match(/^(.*)\{[^}]*=>\s*([^}]*)\}(.*)$/);
+  if (brace) s = `${brace[1]}${brace[2]}${brace[3]}`.replace(/\/+/g, "/");
+  else if (s.includes(" => ")) s = s.split(" => ").pop().trim();
+  return normalizeRepoPath(s);
+}
+
+// 统计作者行数时排除锁文件、构建/依赖目录与压缩/sourcemap 产物，避免虚增行数。
+function isIgnoredStatFile(file) {
+  const p = resolveNumstatPath(file).toLowerCase();
+  if (/(^|\/)(node_modules|vendor|dist|build)\//.test(p)) return true;
+  if (/(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.sum|cargo\.lock|composer\.lock|poetry\.lock|gemfile\.lock)$/.test(p)) return true;
+  if (/\.(min\.(js|css)|map)$/.test(p)) return true;
+  return false;
+}
+
 // 列出 base..head 区间内的所有参与者（去重，按 email）。
 function listParticipants(src, base, head) {
   const seen = new Map();
   try {
-    const range = base ? `${base}..${head}` : head;
+    const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
     const out = git(src, ["log", "--format=%an%x09%ae", range]);
     for (const line of out.split("\n")) {
       if (!line) continue;
@@ -311,10 +332,11 @@ function listParticipants(src, base, head) {
 }
 
 // 按作者汇总 base..head 内的增删行与改动文件数（用于每个作者报告的统计数字）。
-function authorDiffStats(src, base, head) {
+// 排除锁文件/构建产物；若传入 allowedFiles（Set），仅统计其中的自写文件。
+function authorDiffStats(src, base, head, allowedFiles = null) {
   const stats = new Map();
   try {
-    const range = base ? `${base}..${head}` : head;
+    const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
     // commit:<email> 行标记作者，随后是该提交的 numstat 行。
     const out = git(src, ["log", "--format=commit:%ae", "--numstat", range]);
     let cur = "";
@@ -329,12 +351,15 @@ function authorDiffStats(src, base, head) {
       if (parts.length < 3) continue;
       const add = Number(parts[0]);
       const del = Number(parts[1]);
-      const file = parts[2];
+      const rawFile = parts.slice(2).join("\t");
+      if (isIgnoredStatFile(rawFile)) continue;
+      const normFile = resolveNumstatPath(rawFile);
+      if (allowedFiles && !allowedFiles.has(normFile)) continue;
       const s = stats.get(cur);
       if (!s) continue;
       if (Number.isFinite(add)) s.additions += add;
       if (Number.isFinite(del)) s.deletions += del;
-      if (file) s.files.add(file);
+      if (normFile) s.files.add(normFile);
     }
   } catch {
     /* 忽略 */
@@ -373,7 +398,7 @@ function diffForReview(src, input) {
   if (!base) {
     // 无 base 时取目标提交的第一父提交；首个提交则与空树比较。
     const parents = git(src, ["rev-list", "--parents", "-n", "1", head]).split(/\s+/);
-    base = parents.length > 1 ? parents[1] : "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    base = parents.length > 1 ? parents[1] : EMPTY_TREE;
   }
 
   // 审查窗口固定为「以 head 为基准的最近 N 天」。触发方给的 base 可能很旧
@@ -403,7 +428,7 @@ function diffForReview(src, input) {
           if (firstInWindow) {
             // 窗口起点提交的父提交作为新 base（根提交无父，回退到空树）。
             const parent = git(src, ["log", "-1", "--format=%P", firstInWindow.sha]).split(/\s+/)[0];
-            const newBase = parent || "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+            const newBase = parent || EMPTY_TREE;
             if (newBase && newBase !== base) {
               base = newBase;
               rangeStart = firstInWindow.sha;
@@ -446,7 +471,7 @@ function diffForReview(src, input) {
   } catch { commitSubject = ""; }
 
   return {
-    head, base, filesChanged, additions, deletions, commitAuthor, commitSubject,
+    head, base, isRootCommit: base === EMPTY_TREE, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
   };
@@ -559,6 +584,7 @@ async function main() {
       "4. 只报告真实、可定位的问题，file_path/line 必须准确；覆盖功能/业务逻辑/边界/异常/接口契约问题，不要只报风格。",
       "5. summary 用中文，第一句必须是「本次改动实现了什么功能」的一句话概括，随后概述质量与主要问题。",
       "6. features 列出本次实际完成的功能/工作项（1~5 条，按代码判断，不照抄标题；纯重构/配置/依赖调整可不列），每条含 title、可选 detail、可选 author（git 提交邮箱）。",
+      "7. 判断代码来源 change_origin：若为复制/搬运已有项目、首次导入仓库、脚手架/模板生成或第三方代码引入，填 copied_import（并给简短中文原因 change_origin_reason，features 留空）；若大部分为复制/导入但夹杂少量作者自写/修改文件，填 mixed（并在 authored_files 列出自写/修改的仓库相对路径）；正常新写代码或修复填 new_code。",
     ].join("\n"),
     extensionFactories: [(pi) => {
       pi.registerTool({
@@ -597,6 +623,13 @@ async function main() {
             detail: Type.Optional(Type.String({ description: "实现要点/范围一句话补充，可空" })),
             author: Type.Optional(Type.String({ description: "主要实现者的 git 提交邮箱（用 git log/blame 判断）；无法判断留空" })),
           })),
+          change_origin: Type.Optional(Type.Union([
+            Type.Literal("new_code"),
+            Type.Literal("copied_import"),
+            Type.Literal("mixed"),
+          ], { description: "代码来源：new_code（正常新写，默认）| copied_import（复制/导入项目、首次建仓批量导入、脚手架生成，不计入作者行数）| mixed（部分复制导入，仅统计 authored_files）" })),
+          change_origin_reason: Type.Optional(Type.String({ description: "当 change_origin 为 copied_import 或 mixed 时的简短中文说明" })),
+          authored_files: Type.Optional(Type.Array(Type.String(), { description: "仅当 change_origin 为 mixed 时填写：作者实际编写或修改的仓库相对路径列表" })),
           tokens_used: Type.Optional(Type.Integer()),
         }),
         async execute(_id, params) {
@@ -643,7 +676,7 @@ async function main() {
   const prompt = [
     `# 审查任务`,
     `- 仓库：${input.clone_url}`,
-    `- 待审提交：${diff.head}`,
+    `- 待审提交：${diff.head}${diff.isRootCommit ? "（仓库首次提交/根提交）" : ""}`,
     `- 基线：${diff.base}`,
     input.pr ? `- PR：#${input.pr.number} ${input.pr.title}（${input.pr.url}）` : "",
     ``,
@@ -869,7 +902,36 @@ async function main() {
     }
   }
   const participants = listParticipants(src, diff.base, diff.head);
-  const authorStats = authorDiffStats(src, diff.base, diff.head);
+  // 判定代码来源：优先使用 AI 判定；若未返回且是大规模首次提交，则保守兜底为 copied_import。
+  const validOrigins = new Set(["new_code", "copied_import", "mixed"]);
+  let changeOrigin = validOrigins.has(submitted.change_origin) ? submitted.change_origin : "";
+  let changeOriginReason = typeof submitted.change_origin_reason === "string" ? submitted.change_origin_reason.trim() : "";
+  if (!changeOrigin) {
+    if (diff.isRootCommit && (diff.filesChanged >= 10 || diff.additions >= 500)) {
+      changeOrigin = "copied_import";
+      if (!changeOriginReason) changeOriginReason = "仓库首次提交批量导入，不计入作者行数";
+    } else {
+      changeOrigin = "new_code";
+    }
+  }
+  let authorStats = {};
+  if (changeOrigin === "copied_import") {
+    authorStats = {};
+    process.stderr.write(`[stage] 判定为复制/导入代码（${changeOriginReason || "copied_import"}），不计入作者行数\n`);
+  } else if (changeOrigin === "mixed") {
+    const allowedSet = new Set(
+      (Array.isArray(submitted.authored_files) ? submitted.authored_files : [])
+        .map((p) => normalizeRepoPath(p))
+        .filter(Boolean)
+    );
+    authorStats = allowedSet.size > 0 ? authorDiffStats(src, diff.base, diff.head, allowedSet) : {};
+    process.stderr.write(`[stage] 判定为混合代码（${changeOriginReason || "mixed"}），仅统计 ${allowedSet.size} 个自写文件\n`);
+  } else {
+    authorStats = authorDiffStats(src, diff.base, diff.head);
+  }
+  const features = changeOrigin === "copied_import"
+    ? []
+    : (Array.isArray(submitted.features) ? submitted.features : []);
   if (participants.length > 0) {
     process.stderr.write(`[stage] 本次区间涉及 ${participants.length} 位作者：${participants.map(p => p.name || p.email).join(", ")}\n`);
   }
@@ -881,7 +943,7 @@ async function main() {
     strengths: submitted.strengths ?? [],
     risks: submitted.risks ?? [],
     // AI 看代码判断的功能/工作项清单（平台按人统计功能数、生成工作日报）。
-    features: Array.isArray(submitted.features) ? submitted.features : [],
+    features,
     stats: {
       files_changed: diff.filesChanged,
       additions: diff.additions,
@@ -901,6 +963,9 @@ async function main() {
       omitted_files: diff.omittedFiles,
       // 是否因墙钟超时被强制收束。
       timed_out: timeoutAborted,
+      // 代码来源判定：new_code | copied_import | mixed
+      change_origin: changeOrigin,
+      change_origin_reason: changeOriginReason,
     },
     tokens_used: sessionTokens || submitted.tokens_used || 0,
     // 适配层不再内联/截断 diff，agent 可自行查看完整提交区间，故恒为 false。

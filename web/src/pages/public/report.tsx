@@ -82,6 +82,8 @@ export default function PublicReportPage() {
                   {stats.files_changed} 文件 / +{stats.additions} -{stats.deletions}
                   {stats.files_limited ? <Typography.Text type="warning" style={{ marginLeft: 8, fontSize: 12 }}>（文件较多，仅审最近改动的 {stats.reviewed_files ?? '-'} 个）</Typography.Text> : null}
                   {stats.timed_out ? <Typography.Text type="danger" style={{ marginLeft: 8, fontSize: 12 }}>（达超时上限，按已分析内容出报告）</Typography.Text> : null}
+                  {stats.change_origin === 'copied_import' ? <Typography.Text type="warning" style={{ marginLeft: 8, fontSize: 12 }}>（复制/导入代码，不计入作者行数{stats.change_origin_reason ? `：${stats.change_origin_reason}` : ''}）</Typography.Text> : null}
+                  {stats.change_origin === 'mixed' ? <Typography.Text type="warning" style={{ marginLeft: 8, fontSize: 12 }}>（含复制/导入代码，仅统计自写部分{stats.change_origin_reason ? `：${stats.change_origin_reason}` : ''}）</Typography.Text> : null}
                 </Descriptions.Item>
               )}
               <Descriptions.Item label="触发时间">{dayjs(review.triggered_at).format('YYYY-MM-DD HH:mm:ss')}</Descriptions.Item>

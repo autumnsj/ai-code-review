@@ -10,7 +10,7 @@ description: 对一次 git 提交（base..head）做只读的 AI 代码审查，
 ## 流程
 
 1. **按需探索改动与意图**
-   - 先用 `git diff --stat <base> <head>` 和 `git log --format='%s' <base>..<head>` 掌握改动范围与功能意图。
+   - 先用 `git diff --stat <base> <head>` 和 `git log --format='%s' <base>..<head>` 掌握改动范围与功能意图；同时判断是正常新写/修改代码，还是复制/导入的已有项目或脚手架代码（注意首次提交/根提交、大量同时间戳新增文件、模板版权头/无关旧 README 等信号）。
    - 再按需逐文件查看：`git diff <base> <head> -- <path>`、用 `read` 看周边上下文、用 `grep` / `codegraph` 查调用点。
    - 不要一次性执行不带路径的 `git diff <base> <head>` 或 `git show <head>`；不要修改文件、安装依赖或联网。
    - 跳过二进制文件、依赖锁与生成产物（如 `package-lock.json`、`go.sum`、`dist/`、`*.min.js`）。
@@ -40,7 +40,10 @@ description: 对一次 git 提交（base..head）做只读的 AI 代码审查，
      - `summary`：中文 2-5 句，第一句必须是「本次改动实现了什么功能」的一句话概括，随后概括质量与主要问题。
      - `dimensions`：`{ [key]: { score, rationale } }`。
      - `findings`：问题数组。
-     - `features`：根据代码判断的实际完成功能/工作项（通常 1~5 条，含 `title`、可选 `detail`、可选 `author` 提交邮箱；纯重构/配置/依赖调整可不列）。
+     - `features`：根据代码判断的实际完成功能/工作项（通常 1~5 条，含 `title`、可选 `detail`、可选 `author` 提交邮箱；纯重构/配置/依赖调整或 `copied_import` 留空）。
+     - `change_origin`：`new_code`（正常新写/修复，默认）、`copied_import`（复制/搬运/首次批量导入/脚手架生成，不计入作者行数）或 `mixed`（大部分复制导入但含少量作者自写/修改文件）。
+     - `change_origin_reason`：`copied_import` 或 `mixed` 时填写简短中文说明。
+     - `authored_files`：仅 `mixed` 时填写作者实际编写/修改的仓库相对路径列表。
      - `strengths` / `risks`：可选字符串数组。
 
 所有面向人的文本使用中文，代码、路径、标识符保持原样。

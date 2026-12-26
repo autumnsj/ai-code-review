@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ai-code-review/aicr/internal/domain"
 )
@@ -129,8 +130,11 @@ func BuildMarkdown(r *domain.Review, findings []*domain.Finding, reportURL, memb
 			md += fmt.Sprintf("> 架构 %d ｜ 质量 %d ｜ 安全 %d ｜ 可维护 %d\n",
 				r.ScoreArch, r.ScoreQuality, r.ScoreSecurity, r.ScoreMaint)
 		}
-		if r.Summary != "" {
-			md += "\n" + r.Summary + "\n"
+		if brief := briefSummary(r.Summary, r.FeatureTitle(), 120); brief != "" {
+			md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
+		}
+		if feats := authorFeatureTitles(r, "", 3); len(feats) > 0 {
+			md += fmt.Sprintf("**涉及功能**：%s\n", strings.Join(feats, "；"))
 		}
 		// 列出最高严重度的问题（最多 5 条）
 		if top := topFindings(findings, 5); len(top) > 0 {
@@ -178,6 +182,16 @@ func BuildAuthorMarkdown(r *domain.Review, ar *domain.ReviewAuthorReport, findin
 			ar.ScoreArch, ar.ScoreQuality, ar.ScoreSecurity, ar.ScoreMaint)
 	}
 	md += fmt.Sprintf("> 改动 +%d / -%d，涉及 %d 个文件\n", ar.Additions, ar.Deletions, ar.FilesChanged)
+	summary := ar.Summary
+	if strings.TrimSpace(summary) == "" {
+		summary = r.Summary
+	}
+	if brief := briefSummary(summary, r.FeatureTitle(), 100); brief != "" {
+		md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
+	}
+	if feats := authorFeatureTitles(r, ar.Author, 3); len(feats) > 0 {
+		md += fmt.Sprintf("**涉及功能**：%s\n", strings.Join(feats, "；"))
+	}
 	if top := topFindings(findings, 5); len(top) > 0 {
 		md += "\n**需要你关注的问题**：\n"
 		for _, f := range top {
@@ -186,6 +200,63 @@ func BuildAuthorMarkdown(r *domain.Review, ar *domain.ReviewAuthorReport, findin
 	}
 	md += fmt.Sprintf("\n[查看你的完整报告](%s)", reportURL)
 	return md
+}
+
+// briefSummary 提取摘要首句并限制长度；摘要为空时回退到 fallback（如 PR/commit 标题）。
+func briefSummary(summary, fallback string, maxRunes int) string {
+	s := strings.TrimSpace(summary)
+	if s != "" {
+		// 按换行或句末标点取首句，保持推送消息简短易扫。
+		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+			s = s[:idx]
+		}
+		for _, sep := range []string{"。", "！", "!"} {
+			if idx := strings.Index(s, sep); idx >= 0 {
+				s = s[:idx+len(sep)]
+				break
+			}
+		}
+		s = strings.TrimSpace(s)
+	}
+	if s == "" {
+		s = strings.TrimSpace(fallback)
+	}
+	if maxRunes > 0 && utf8.RuneCountInString(s) > maxRunes {
+		r := []rune(s)
+		return strings.TrimSpace(string(r[:maxRunes])) + "…"
+	}
+	return s
+}
+
+// authorFeatureTitles 提取本次审查中归属指定作者的功能标题（author 为空时不过滤作者），
+// 去重并最多保留 maxItems 条。
+func authorFeatureTitles(r *domain.Review, author string, maxItems int) []string {
+	feats := r.Features()
+	if len(feats) == 0 || maxItems <= 0 {
+		return nil
+	}
+	target := strings.ToLower(strings.TrimSpace(author))
+	seen := make(map[string]bool, len(feats))
+	out := make([]string, 0, maxItems)
+	for _, f := range feats {
+		t := strings.TrimSpace(f.Title)
+		if t == "" || seen[t] {
+			continue
+		}
+		if target != "" {
+			fa := strings.ToLower(strings.TrimSpace(f.Author))
+			// 未标注 author 时归入当前报告（常见于单作者提交）；标注了他人则跳过。
+			if fa != "" && fa != target {
+				continue
+			}
+		}
+		seen[t] = true
+		out = append(out, t)
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
 }
 
 // ReportReview 日报/周报工作清单中的一条审查。

@@ -371,6 +371,43 @@ function authorDiffStats(src, base, head, allowedFiles = null) {
   return out;
 }
 
+// 统计区间内提交数与单笔提交峰值（文件数/新增行），辅助判断是否为一次性批量导入。
+function commitBurstStats(src, base, head) {
+  let commitCount = 0;
+  let maxCommitFiles = 0;
+  let maxCommitAdditions = 0;
+  try {
+    const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
+    const out = git(src, ["log", "--format=commit:%H", "--numstat", range]);
+    let curFiles = 0;
+    let curAdd = 0;
+    const flush = () => {
+      if (commitCount === 0) return;
+      if (curFiles > maxCommitFiles) maxCommitFiles = curFiles;
+      if (curAdd > maxCommitAdditions) maxCommitAdditions = curAdd;
+    };
+    for (const line of out.split("\n")) {
+      if (line.startsWith("commit:")) {
+        flush();
+        commitCount++;
+        curFiles = 0;
+        curAdd = 0;
+        continue;
+      }
+      if (!commitCount || !line.trim()) continue;
+      const parts = line.split("\t");
+      if (parts.length < 3) continue;
+      const add = Number(parts[0]);
+      curFiles++;
+      if (Number.isFinite(add)) curAdd += add;
+    }
+    flush();
+  } catch {
+    /* 忽略：无法读取提交峰值时仍依赖 AI 语义判定 */
+  }
+  return { commitCount, maxCommitFiles, maxCommitAdditions };
+}
+
 // 解析审查护栏：优先用后台配置（input.config.limits），其次环境变量，最后内置默认。
 // limits 在 Go 侧已 Normalize，这里再兜底一次以兼容直接调用 pi-agent 的场景。
 function resolveLimits(input) {
@@ -470,10 +507,13 @@ function diffForReview(src, input) {
     commitSubject = git(src, ["log", "-1", "--format=%s", head]).trim();
   } catch { commitSubject = ""; }
 
+  const burst = commitBurstStats(src, base, head);
+
   return {
     head, base, isRootCommit: base === EMPTY_TREE, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
+    commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions,
   };
 }
 
@@ -685,6 +725,9 @@ async function main() {
     ``,
     `## 范围与预算`,
     `- 改动规模：${diff.filesChanged} 个文件，+${diff.additions} / -${diff.deletions}${diff.filesLimited ? `（文件较多，请优先审查核心源码文件，跳过锁文件/生成文件/二进制文件）` : ""}`,
+    diff.commitCount > 0
+      ? `- 提交分布：${diff.commitCount} 笔提交${diff.rangeStartAt && diff.headAt ? `（${fmtDate(diff.rangeStartAt)} ~ ${fmtDate(diff.headAt)}）` : ""}，单笔峰值 ${diff.maxCommitFiles} 文件 / +${diff.maxCommitAdditions} 行`
+      : "",
     `- 预算上限：最多深入 ${budget.files} 个文件、约 ${budget.toolCalls} 次工具调用、墙钟约 ${Math.round(timeoutSec / 60)} 分钟`,
     codegraphReady
       ? `- 代码索引：已就绪，可用 \`codegraph explore/node/callers "<符号>"\` 快速定位定义与调用关系`
@@ -910,6 +953,9 @@ async function main() {
     if (diff.isRootCommit && (diff.filesChanged >= 10 || diff.additions >= 500)) {
       changeOrigin = "copied_import";
       if (!changeOriginReason) changeOriginReason = "仓库首次提交批量导入，不计入作者行数";
+    } else if (diff.maxCommitFiles >= 300 && diff.maxCommitAdditions >= 50000) {
+      changeOrigin = "copied_import";
+      if (!changeOriginReason) changeOriginReason = "单笔提交批量导入超大代码库，不计入作者行数";
     } else {
       changeOrigin = "new_code";
     }

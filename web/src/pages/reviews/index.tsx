@@ -19,6 +19,7 @@ export default function ReviewsPage() {
   const columns = [
     { title: 'ID', dataIndex: 'id', width: 70, render: (v: number, r: Review) => <Link to={`/admin/reviews/${r.id}`}>#{v}</Link> },
     { title: '仓库', dataIndex: 'repo_name', width: 200 },
+    { title: '分支', dataIndex: 'target_ref', width: 130, render: (v: string) => (v ? <Tag>{v}</Tag> : '-') },
     {
       title: '提交 / 标题', dataIndex: 'event_type',
       render: (t: string, r: Review) => (

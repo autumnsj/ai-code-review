@@ -723,6 +723,9 @@ async function main() {
   const prompt = [
     `# 审查任务`,
     `- 仓库：${input.clone_url}`,
+    input.target_ref
+      ? `- 分支：${input.source_ref && input.source_ref !== input.target_ref ? `${input.source_ref} → ${input.target_ref}` : input.target_ref}`
+      : "",
     `- 待审提交：${diff.head}${diff.isRootCommit ? "（仓库首次提交/根提交）" : ""}`,
     `- 基线：${diff.base}`,
     input.pr ? `- PR：#${input.pr.number} ${input.pr.title}（${input.pr.url}）` : "",

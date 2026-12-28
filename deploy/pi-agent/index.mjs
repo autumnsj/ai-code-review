@@ -312,12 +312,13 @@ function isIgnoredStatFile(file) {
   return false;
 }
 
-// 列出 base..head 区间内的所有参与者（去重，按 email）。
+// 列出 base..head 区间内沿第一父链的非合并提交参与者（去重，按 email）。
+// 纯合并推送时无非合并提交，回退到 head 提交者，避免把被合并分支的历史作者全部拉进来重复发报告。
 function listParticipants(src, base, head) {
   const seen = new Map();
   try {
     const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
-    const out = git(src, ["log", "--format=%an%x09%ae", range]);
+    const out = git(src, ["log", "--no-merges", "--first-parent", "--format=%an%x09%ae", range]);
     for (const line of out.split("\n")) {
       if (!line) continue;
       const tab = line.indexOf("\t");
@@ -328,17 +329,22 @@ function listParticipants(src, base, head) {
   } catch {
     /* 忽略：参与者列表缺失只是少拆几份报告 */
   }
+  if (seen.size === 0) {
+    const a = readCommitAuthor(src, head);
+    const email = (a.email || "").trim().toLowerCase();
+    if (email) seen.set(email, (a.name || "").trim());
+  }
   return [...seen.entries()].map(([email, name]) => ({ name, email }));
 }
 
-// 按作者汇总 base..head 内的增删行与改动文件数（用于每个作者报告的统计数字）。
-// 排除锁文件/构建产物；若传入 allowedFiles（Set），仅统计其中的自写文件。
+// 按作者汇总 base..head 内沿第一父链的非合并提交增删行与改动文件数。
+// 排除合并提交及第二父分支带入的历史提交、锁文件/构建产物；若传入 allowedFiles（Set），仅统计其中的自写文件。
 function authorDiffStats(src, base, head, allowedFiles = null) {
   const stats = new Map();
   try {
     const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
     // commit:<email> 行标记作者，随后是该提交的 numstat 行。
-    const out = git(src, ["log", "--format=commit:%ae", "--numstat", range]);
+    const out = git(src, ["log", "--no-merges", "--first-parent", "--format=commit:%ae", "--numstat", range]);
     let cur = "";
     for (const line of out.split("\n")) {
       if (line.startsWith("commit:")) {
@@ -379,7 +385,7 @@ function commitBurstStats(src, base, head) {
   let maxCommitChurn = 0;
   try {
     const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
-    const out = git(src, ["log", "--format=commit:%H", "--numstat", range]);
+    const out = git(src, ["log", "--no-merges", "--first-parent", "--format=commit:%H", "--numstat", range]);
     let curFiles = 0;
     let curAdd = 0;
     let curDel = 0;
@@ -515,9 +521,11 @@ function diffForReview(src, input) {
   } catch { commitSubject = ""; }
 
   const burst = commitBurstStats(src, base, head);
+  const isRootCommit = base === EMPTY_TREE;
+  const isPureMerge = !isRootCommit && burst.commitCount === 0;
 
   return {
-    head, base, isRootCommit: base === EMPTY_TREE, filesChanged, additions, deletions, commitAuthor, commitSubject,
+    head, base, isRootCommit, isPureMerge, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
     commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions, maxCommitChurn: burst.maxCommitChurn,
@@ -735,6 +743,9 @@ async function main() {
     ``,
     `## 范围与预算`,
     `- 改动规模：${diff.filesChanged} 个文件，+${diff.additions} / -${diff.deletions}${diff.filesLimited ? `（文件较多，请优先审查核心源码文件，跳过锁文件/生成文件/二进制文件）` : ""}`,
+    diff.isPureMerge
+      ? `- 合并说明：本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数，features 请留空 []`
+      : "",
     diff.commitCount > 0
       ? `- 提交分布：${diff.commitCount} 笔提交${diff.rangeStartAt && diff.headAt ? `（${fmtDate(diff.rangeStartAt)} ~ ${fmtDate(diff.headAt)}）` : ""}，单笔峰值 ${diff.maxCommitFiles} 文件 / 变动 ${diff.maxCommitChurn} 行（+${diff.maxCommitAdditions}）`
       : "",
@@ -971,7 +982,10 @@ async function main() {
     }
   }
   let authorStats = {};
-  if (changeOrigin === "copied_import") {
+  if (diff.isPureMerge) {
+    authorStats = {};
+    process.stderr.write(`[stage] 本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数\n`);
+  } else if (changeOrigin === "copied_import") {
     authorStats = {};
     process.stderr.write(`[stage] 判定为复制/导入代码（${changeOriginReason || "copied_import"}），不计入作者行数\n`);
   } else if (changeOrigin === "mixed") {
@@ -985,7 +999,7 @@ async function main() {
   } else {
     authorStats = authorDiffStats(src, diff.base, diff.head);
   }
-  const features = changeOrigin === "copied_import"
+  const features = (diff.isPureMerge || changeOrigin === "copied_import")
     ? []
     : (Array.isArray(submitted.features) ? submitted.features : []);
   if (participants.length > 0) {

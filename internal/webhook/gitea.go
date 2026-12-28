@@ -53,7 +53,7 @@ func (p *giteaParser) parsePush(raw []byte) (*domain.WebhookEvent, error) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
-	if strings.Trim(payload.After, "0") == "" {
+	if strings.Trim(payload.After, "0") == "" || strings.HasPrefix(payload.Ref, "refs/tags/") {
 		return nil, ErrIgnoredEvent
 	}
 	branch := strings.TrimPrefix(payload.Ref, "refs/heads/")

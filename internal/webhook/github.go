@@ -56,8 +56,8 @@ func (p *githubParser) parsePush(raw []byte) (*domain.WebhookEvent, error) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
-	// 删除分支：after 全 0
-	if strings.Trim(payload.After, "0") == "" {
+	// 删除分支或标签推送：跳过审查
+	if strings.Trim(payload.After, "0") == "" || strings.HasPrefix(payload.Ref, "refs/tags/") {
 		return nil, ErrIgnoredEvent
 	}
 	branch := strings.TrimPrefix(payload.Ref, "refs/heads/")

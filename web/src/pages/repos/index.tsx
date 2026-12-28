@@ -62,7 +62,7 @@ export default function ReposPage() {
   const registerWebhook = useMutation({
     mutationFn: reposApi.registerWebhook,
     onSuccess: (d) => {
-      message.success(d.already_exists ? 'Webhook 已用最新配置更新' : 'Webhook 已注册（push 默认分支自动触发审查）')
+      message.success(d.already_exists ? 'Webhook 已用最新配置更新' : 'Webhook 已注册（任意分支 push 自动触发审查）')
       modal.info({
         title: d.already_exists ? '已更新的回调地址' : '已注册的回调地址',
         content: <Input readOnly value={d.hook_url} />,

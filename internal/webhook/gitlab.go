@@ -49,11 +49,10 @@ func (p *gitlabParser) parsePush(raw []byte) (*domain.WebhookEvent, error) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
-	if strings.Trim(payload.After, "0") == "" {
-		return nil, ErrIgnoredEvent // 删除分支/标签
+	if strings.Trim(payload.After, "0") == "" || strings.HasPrefix(payload.Ref, "refs/tags/") {
+		return nil, ErrIgnoredEvent // 删除分支或标签推送
 	}
 	branch := strings.TrimPrefix(payload.Ref, "refs/heads/")
-	branch = strings.TrimPrefix(branch, "refs/tags/")
 	author := payload.UserName
 	return &domain.WebhookEvent{
 		Provider:      domain.ProviderGitLab,

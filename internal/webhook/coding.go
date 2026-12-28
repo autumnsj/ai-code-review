@@ -71,7 +71,7 @@ func (p *codingParser) parsePush(raw []byte) (*domain.WebhookEvent, error) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
-	if payload.Deleted || strings.Trim(payload.After, "0") == "" {
+	if payload.Deleted || strings.Trim(payload.After, "0") == "" || strings.HasPrefix(payload.Ref, "refs/tags/") {
 		return nil, ErrIgnoredEvent
 	}
 	cloneURL := payload.Repository.HTTPSURL

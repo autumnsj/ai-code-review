@@ -138,12 +138,8 @@ func (s *Service) EnsureRepoWebhook(ctx context.Context, repo *domain.Repo) Webh
 		repo.HookSecret = secret
 	}
 
-	// 3) 注册 push webhook；把默认分支作为平台侧分支过滤器（Gitea/GitLab 支持）
-	branchFilter := repo.DefaultBranch
-	if branchFilter == "" {
-		branchFilter = "main"
-	}
-	created, hookID, err := client.EnsureWebhook(ctx, repo.Name, res.HookURL, secret, branchFilter)
+	// 3) 注册 push webhook；不设分支过滤，使所有分支的 push 都能触发审查
+	created, hookID, err := client.EnsureWebhook(ctx, repo.Name, res.HookURL, secret, "")
 	if err != nil {
 		res.Error = err.Error()
 		return res

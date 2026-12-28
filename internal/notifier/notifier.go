@@ -106,6 +106,9 @@ func BuildMarkdown(r *domain.Review, findings []*domain.Finding, reportURL, memb
 	if r.PRTitle != "" {
 		md += fmt.Sprintf("**PR**：%s\n", r.PRTitle)
 	}
+	if r.TargetRef != "" {
+		md += fmt.Sprintf("**分支**：`%s`\n", r.TargetRef)
+	}
 	md += fmt.Sprintf("**Commit**：`%s`\n", shortSHA(r.CommitSHA))
 	md += fmt.Sprintf("**作者**：%s\n", formatAuthor(r.Author, "", memberName))
 	if r.Status == "succeeded" {
@@ -157,6 +160,9 @@ func BuildAuthorMarkdown(r *domain.Review, ar *domain.ReviewAuthorReport, findin
 	md += fmt.Sprintf("**仓库**：[%s](%s)\n", r.RepoName, reportURL)
 	if r.PRTitle != "" {
 		md += fmt.Sprintf("**PR**：%s\n", r.PRTitle)
+	}
+	if r.TargetRef != "" {
+		md += fmt.Sprintf("**分支**：`%s`\n", r.TargetRef)
 	}
 	md += fmt.Sprintf("**Commit**：`%s`\n", shortSHA(r.CommitSHA))
 	md += fmt.Sprintf("**提交者**：%s\n", formatAuthor(ar.Author, ar.AuthorName, memberName))

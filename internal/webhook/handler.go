@@ -117,26 +117,7 @@ func (h *Handler) handle(c *gin.Context) {
 		return
 	}
 
-	// 只审查推送到「默认分支」的提交；其它分支（feature/release 等）的 push 直接忽略，
-	// 避免每个分支推送都触发审查。PR/MR 事件不受此限制（合并前审查目标分支改动）。
-	if event.EventType == "push" {
-		defaultBranch := repo.DefaultBranch
-		if defaultBranch == "" {
-			defaultBranch = event.DefaultBranch
-		}
-		if defaultBranch == "" {
-			defaultBranch = "main"
-		}
-		if event.TargetRef != defaultBranch {
-			c.JSON(http.StatusOK, gin.H{
-				"ok":      true,
-				"ignored": "non-default branch",
-				"branch":  event.TargetRef,
-				"default": defaultBranch,
-			})
-			return
-		}
-	}
+	// 所有分支的 push 事件都会触发审查；PR/MR 事件同样审查目标分支改动。
 
 	// 创建审查记录
 	publicToken, err := newPublicToken()

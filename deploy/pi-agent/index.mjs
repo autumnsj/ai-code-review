@@ -130,7 +130,7 @@ function prepareRepo(workdir, input) {
     pruneStaleLocks(join(src, ".git"));
     // 更新 remote（凭据可能轮换）并增量抓取。
     git(src, ["remote", "set-url", "origin", cloneURL]);
-    git(src, ["fetch", "--no-tags", "--prune", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+    git(src, ["fetch", "--no-tags", "--prune", "--quiet", "--no-recurse-submodules", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
   }
 
   // 只读硬保证：把 origin 的推送地址指向无效值。fetch/clone 仍用上面的真实地址，
@@ -140,7 +140,7 @@ function prepareRepo(workdir, input) {
   // 抓取目标 commit（浅克隆可能尚未包含）；按 sha 抓取在 Gitea/GitHub/GitLab 均支持。
   if (input.commit_sha) {
     try {
-      git(src, ["fetch", "--no-tags", "--quiet", "--depth", "200", "origin", input.commit_sha]);
+      git(src, ["fetch", "--no-tags", "--quiet", "--no-recurse-submodules", "--depth", "200", "origin", input.commit_sha]);
     } catch {
       // 某些服务端不允许按 sha fetch；若前面的 fetch 已拿到可忽略。
     }
@@ -158,7 +158,7 @@ function prepareRepo(workdir, input) {
         "--depth", "200", cloneURL, src,
       ]);
       git(src, ["remote", "set-url", "--push", "origin", "no-push://read-only-review"]);
-      git(src, ["fetch", "--no-tags", "--quiet", "--depth", "200", "origin", input.commit_sha]);
+      git(src, ["fetch", "--no-tags", "--quiet", "--no-recurse-submodules", "--depth", "200", "origin", input.commit_sha]);
       git(src, ["checkout", "--quiet", "--detach", input.commit_sha]);
       git(src, ["reset", "--hard", "--quiet", input.commit_sha]);
       git(src, ["clean", "-fdx", "--quiet"]);

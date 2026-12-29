@@ -458,13 +458,15 @@ function diffForReview(src, input) {
   const windowDays = limits.windowDays;
   let rangeStart = ""; // 实际审查区间的起点提交（用于展示时间区间）
   let narrowed = false;
-  if (windowDays > 0) {
+  if (windowDays > 0 && base !== EMPTY_TREE) {
     const headUnix = Number(git(src, ["log", "-1", "--format=%ct", head]));
     if (Number.isFinite(headUnix) && headUnix > 0) {
       const cutoff = headUnix - windowDays * 24 * 3600;
-      // 一次性取出 base..head 内所有提交及其提交时间（旧→新），在 JS 里按 cutoff 过滤，
+      // 一次性取出 base..head 内沿第一父链的提交及其提交时间（旧→新），在 JS 里按 cutoff 过滤，
       // 不依赖 git --since 的 approxidate 解析（裸 epoch/相对时间可能被误判）。
-      const lines = git(src, ["log", "--reverse", "--format=%H%x09%ct", `${base}..${head}`])
+      // 必须加 --first-parent：若不加，合并提交会把 base 收窄到第二父分支上的旧提交，
+      // 导致后续 --first-parent 统计永远找不到 base 而穿透到仓库根提交。
+      const lines = git(src, ["log", "--first-parent", "--reverse", "--format=%H%x09%ct", `${base}..${head}`])
         .split("\n").map((s) => s.trim()).filter(Boolean);
       const commits = lines.map((ln) => {
         const tab = ln.indexOf("\t");

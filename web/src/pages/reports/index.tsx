@@ -1,8 +1,10 @@
 import { Button, Modal, Select, Space, Table, Tag, Typography } from 'antd'
+import { LinkOutlined } from '@ant-design/icons'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { reportsApi, type Report } from '../../api/reports'
+import MarkdownView from '../../components/MarkdownView'
 
 const TEAM = '__team__' // 成员筛选值：团队简报/异常提醒（author 为空）
 
@@ -86,9 +88,22 @@ export default function ReportsPage() {
           },
           { title: '生成时间', dataIndex: 'created_at', width: 170, render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm') },
           {
-            title: '操作', width: 90,
+            title: '操作', width: 150,
             render: (_, r) => (
-              <Button type="link" size="small" onClick={() => setViewId(r.id)}>查看</Button>
+              <Space size={4}>
+                <Button type="link" size="small" onClick={() => setViewId(r.id)}>查看</Button>
+                {r.public_token ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    icon={<LinkOutlined />}
+                    href={`/work-reports/${r.public_token}`}
+                    target="_blank"
+                  >
+                    公开页
+                  </Button>
+                ) : null}
+              </Space>
             ),
           },
         ]}
@@ -97,15 +112,25 @@ export default function ReportsPage() {
         title={detail ? detail.title : '报告详情'}
         open={viewId !== null}
         onCancel={() => setViewId(null)}
-        footer={null}
-        width={720}
+        footer={
+          detail?.public_token ? (
+            <Button
+              icon={<LinkOutlined />}
+              href={`/work-reports/${detail.public_token}`}
+              target="_blank"
+            >
+              打开公开链接
+            </Button>
+          ) : null
+        }
+        width={780}
         loading={detailLoading}
       >
         {detailError ? (
           <Typography.Text type="danger">加载报告内容失败，请稍后重试。</Typography.Text>
         ) : (
-          <div style={{ whiteSpace: 'pre-wrap', maxHeight: '60vh', overflowY: 'auto', lineHeight: 1.7 }}>
-            {detail?.content}
+          <div style={{ maxHeight: '65vh', overflowY: 'auto' }}>
+            <MarkdownView content={detail?.content || ''} />
           </div>
         )}
       </Modal>

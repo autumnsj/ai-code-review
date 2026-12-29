@@ -1,15 +1,17 @@
 // Package report 生成并推送定时日报/周报。
 //
-// 报告聚焦「这个周期审了什么、发现了什么问题」：审查记录清单（仓库/PR 或分支/
-// 提交/作者/评分）与 critical/high 重点问题清单，不做代码行数/排行榜统计。
+// 报告输出「团队总览 + 每人一份（按项目分组，含完成的功能、代码量、四维质量评分与重点问题）」。
 // 触发方式有两种：定时调度（cmd/server/reportcron.go，幂等键按周期去重）
 // 与管理端「立即发送」（manual，幂等键按时间戳，允许重复触发）。
 package report
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"sort"
 	"strings"
@@ -22,6 +24,13 @@ import (
 	"github.com/ai-code-review/aicr/internal/store"
 )
 
+// newPublicToken 生成 32 字节随机、URL 安全的公开报告 token。
+func newPublicToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
 const (
 	KindDaily  = "daily"
 	KindWeekly = "weekly"
@@ -29,8 +38,9 @@ const (
 	// SettingsKey 定时调度配置在 settings 表的键。
 	SettingsKey = "report_schedules"
 
-	maxReviews  = 15 // 审查记录清单条数上限（企微 markdown 约 4KB，需控总长）
-	maxFindings = 20 // 重点问题清单条数上限
+	maxReviews       = 200
+	maxAuthorReports = 500
+	maxFindings      = 50
 )
 
 // JobPayload 是 report 类型 job 的 payload。
@@ -53,23 +63,21 @@ func NewService(st *store.Store, d *notifier.Dispatcher, log *zap.Logger) *Servi
 	return &Service{st: st, dispatcher: d, log: log}
 }
 
-// personReport 一位成员在本周期内的考核数据（一人一份报告）。
-type personReport struct {
-	name     string
-	features []notifier.ReportFeature // AI 看代码判断的功能/工作项（老审查回退一条审查标题）
-	findings []notifier.ReportFinding
-}
-
 // reportData 一个周期聚合出的全部报告素材：按人分组的个人报告 + 团队级异常。
 type reportData struct {
-	persons []personReport // 按展示名排序
+	persons []notifier.PersonalReportSummary // 按展示名排序
 	failed  []notifier.ReportReview
 	orphans []notifier.ReportFinding // 无法 blame 到具体成员的重点问题
 	hasAny  bool                     // 窗口内是否有任何审查（含失败）
 }
 
-// HandleJob 满足 queue.Handler：解析 payload → 按人聚合 → 逐人落库并推送。
-// 报告以人为单位（考核个人）：每位有产出的成员一条独立消息、一条独立记录；
+type parsedStats struct {
+	CommitSubject string                 `json:"commit_subject"`
+	ChangeOrigin  string                 `json:"change_origin"`
+	Features      []domain.ReviewFeature `json:"features"`
+}
+
+// HandleJob 满足 queue.Handler：解析 payload → 按人按项目聚合 → 先发团队总览再逐人落库并推送。
 // 单人落库/推送失败只记日志不影响其他人，job 整体成功，避免重试导致已发送的人重复收到
 // （(job_id,author) 唯一约束兜底）。
 func (s *Service) HandleJob(ctx context.Context, job *domain.Job) error {
@@ -96,37 +104,58 @@ func (s *Service) HandleJob(ctx context.Context, job *domain.Job) error {
 		trigger = "manual"
 	}
 
-	persistAndSend := func(author, title, md string) {
+	persistAndSend := func(author, token, title, fullMD, pushMD string) {
 		if err := s.st.CreateReport(ctx, store.CreateReportInput{
 			Kind: p.Kind, TriggerType: trigger, Author: author,
 			PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd,
-			Title: title, Content: md, JobID: job.ID,
+			Title: title, Content: fullMD, PublicToken: token, JobID: job.ID,
 		}); err != nil {
 			s.log.Warn("report: persist", zap.String("author", author), zap.Error(err))
 			return
 		}
-		s.dispatcher.SendMarkdown(ctx, title, md)
+		s.dispatcher.SendMarkdown(ctx, title, pushMD)
+	}
+
+	baseURL := s.dispatcher.BaseURL()
+	workReportURL := func(token string) string {
+		if baseURL == "" || token == "" {
+			return ""
+		}
+		return baseURL + "/work-reports/" + token
 	}
 
 	if !data.hasAny {
-		md := notifier.BuildTeamNoticeMarkdown(p.Kind, start, end, nil, nil, false)
-		persistAndSend("", "团队工作"+word+suffix, md)
+		teamToken := newPublicToken()
+		teamURL := workReportURL(teamToken)
+		fullMD := notifier.BuildTeamSummaryFullMarkdown(p.Kind, start, end, nil, nil, nil, false)
+		pushMD := notifier.BuildTeamSummaryMarkdown(p.Kind, start, end, nil, nil, nil, false, teamURL)
+		persistAndSend("", teamToken, "团队工作"+word+suffix, fullMD, pushMD)
 		s.log.Info("report sent (empty)", zap.String("kind", p.Kind))
 		return nil
 	}
 
-	for _, person := range data.persons {
-		md := notifier.BuildPersonalReportMarkdown(p.Kind, start, end, person.name, person.features, person.findings)
-		persistAndSend(person.name, person.name+" · 工作"+word+suffix, md)
+	personTokens := make([]string, len(data.persons))
+	for i := range data.persons {
+		token := newPublicToken()
+		personTokens[i] = token
+		data.persons[i].ReportURL = workReportURL(token)
 	}
-	if notice := notifier.BuildTeamNoticeMarkdown(p.Kind, start, end, data.failed, data.orphans, true); notice != "" {
-		persistAndSend("", "工作"+word+" · 异常提醒"+suffix, notice)
+
+	teamToken := newPublicToken()
+	teamURL := workReportURL(teamToken)
+	teamFullMD := notifier.BuildTeamSummaryFullMarkdown(p.Kind, start, end, data.persons, data.failed, data.orphans, true)
+	teamPushMD := notifier.BuildTeamSummaryMarkdown(p.Kind, start, end, data.persons, data.failed, data.orphans, true, teamURL)
+	persistAndSend("", teamToken, "团队工作"+word+suffix, teamFullMD, teamPushMD)
+	for i, person := range data.persons {
+		fullMD := notifier.BuildPersonalReportFullMarkdown(p.Kind, start, end, person)
+		pushMD := notifier.BuildPersonalReportMarkdown(p.Kind, start, end, person, person.ReportURL)
+		persistAndSend(person.Author, personTokens[i], person.Author+" · 工作"+word+suffix, fullMD, pushMD)
 	}
 	s.log.Info("report sent", zap.String("kind", p.Kind), zap.Int("persons", len(data.persons)))
 	return nil
 }
 
-// Build 管理端预览：把全员个人报告拼接成一份 markdown（实际推送为每人一条独立消息），不落库。
+// Build 管理端预览：把团队总览与全员个人报告拼接成一份完整版 markdown（实际推送为摘要版 + 完整链接），不落库。
 func (s *Service) Build(ctx context.Context, kind string, now time.Time) (title, markdown string, start, end time.Time, err error) {
 	start, end = Period(kind, now)
 	p := JobPayload{Kind: kind, PeriodStart: start, PeriodEnd: end, Manual: true}
@@ -142,22 +171,24 @@ func (s *Service) Build(ctx context.Context, kind string, now time.Time) (title,
 	}
 	var parts []string
 	if !data.hasAny {
-		parts = append(parts, notifier.BuildTeamNoticeMarkdown(kind, st, en, nil, nil, false))
+		parts = append(parts, notifier.BuildTeamSummaryFullMarkdown(kind, st, en, nil, nil, nil, false))
 	} else {
+		parts = append(parts, notifier.BuildTeamSummaryFullMarkdown(kind, st, en, data.persons, data.failed, data.orphans, true))
 		for _, person := range data.persons {
-			parts = append(parts, notifier.BuildPersonalReportMarkdown(kind, st, en, person.name, person.features, person.findings))
-		}
-		if notice := notifier.BuildTeamNoticeMarkdown(kind, st, en, data.failed, data.orphans, true); notice != "" {
-			parts = append(parts, notice)
+			parts = append(parts, notifier.BuildPersonalReportFullMarkdown(kind, st, en, person))
 		}
 	}
 	title = "团队工作" + word + "（预览）"
-	markdown = "> 预览为全员拼接；实际推送时每位成员各收到一条独立的个人报告。\n\n" + strings.Join(parts, "\n---\n")
+	markdown = "> 预览为团队总览与全员完整版报告拼接；实际推送时发送摘要版并附免登录完整报告链接。\n\n" + strings.Join(parts, "\n---\n")
 	return
 }
 
-// aggregate 加载窗口内的审查与重点问题，按成员（小写 email）分组归属。
+// aggregate 加载窗口内的多作者报告、失败审查与重点问题，按成员及项目分组汇总。
 func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, error) {
+	authorReports, err := s.st.ListAuthorReportsInRange(ctx, p.PeriodStart, p.PeriodEnd, maxAuthorReports)
+	if err != nil {
+		return nil, fmt.Errorf("load author reports in range: %w", err)
+	}
 	rvs, err := s.st.ListReviewsInRange(ctx, p.PeriodStart, p.PeriodEnd, maxReviews)
 	if err != nil {
 		return nil, fmt.Errorf("load reviews in range: %w", err)
@@ -168,14 +199,7 @@ func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, err
 	}
 	names := authorNamer{st: s.st}
 
-	data := &reportData{hasAny: len(rvs) > 0}
-	personIdx := map[string]int{} // 作者 key（小写 email）→ persons 下标
-	// 可归属的成功审查（key → review），稍后按 AI 功能清单分发到人。
-	type successReview struct {
-		key string
-		rv  *domain.Review
-	}
-	var succeeded []successReview
+	data := &reportData{hasAny: len(authorReports) > 0 || len(rvs) > 0}
 	for _, r := range rvs {
 		if r.Status != "succeeded" {
 			data.failed = append(data.failed, notifier.ReportReview{
@@ -187,42 +211,143 @@ func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, err
 				Status: r.Status,
 				Error:  r.Error,
 			})
-			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(r.Author))
-		// 占位 admin/空作者无法归属到具体成员，不进个人考核报告（平台审查记录可查）。
-		if key == "" || strings.EqualFold(key, "admin") {
-			continue
-		}
-		if _, ok := personIdx[key]; !ok {
-			personIdx[key] = len(data.persons)
-			data.persons = append(data.persons, personReport{name: names.name(ctx, key)})
-		}
-		succeeded = append(succeeded, successReview{key: key, rv: r})
 	}
-	// 功能数以代码为准：用 AI 看代码判断的 features 清单，按 AI 标注的 author 归属到人；
-	// AI 未标注或标注的人不在本周期人员中时，归给该审查的提交作者。
-	// 老审查（stats 里无 features）回退为一条「审查 = 一个功能」，标题取 PR 标题/commit 标题。
-	for _, sr := range succeeded {
-		r := sr.rv
-		feats := r.Features()
-		if len(feats) == 0 {
-			feats = []domain.ReviewFeature{{Title: r.FeatureTitle(), Detail: firstSentence(r.Summary)}}
+
+	type projectAcc struct {
+		repo         string
+		additions    int
+		deletions    int
+		filesChanged int
+		scoreSum     int
+		scoreCnt     int
+		features     []notifier.ReportFeature
+	}
+	type personAcc struct {
+		summary     notifier.PersonalReportSummary
+		totalSum    int
+		totalCnt    int
+		archSum     int
+		archCnt     int
+		qualSum     int
+		qualCnt     int
+		secSum      int
+		secCnt      int
+		maintSum    int
+		maintCnt    int
+		projects    map[string]*projectAcc
+		seenFeature map[string]struct{}
+	}
+
+	avgInt := func(sum, cnt int) int {
+		if cnt <= 0 {
+			return 0
 		}
-		for _, f := range feats {
-			key := strings.ToLower(strings.TrimSpace(f.Author))
-			if _, ok := personIdx[key]; !ok {
-				key = sr.key
+		return int(math.Round(float64(sum) / float64(cnt)))
+	}
+
+	baseURL := s.dispatcher.BaseURL()
+	byAuthor := map[string]*personAcc{}
+	for _, ar := range authorReports {
+		email := strings.ToLower(strings.TrimSpace(ar.Author))
+		if email == "" || strings.EqualFold(email, "admin") {
+			continue
+		}
+		pa, ok := byAuthor[email]
+		if !ok {
+			pa = &personAcc{
+				summary:     notifier.PersonalReportSummary{Author: names.name(ctx, email)},
+				projects:    map[string]*projectAcc{},
+				seenFeature: map[string]struct{}{},
 			}
-			idx := personIdx[key]
-			data.persons[idx].features = append(data.persons[idx].features, notifier.ReportFeature{
-				Repo:   r.RepoName,
-				Title:  f.Title,
-				Detail: f.Detail,
-				Score:  r.ScoreTotal,
+			byAuthor[email] = pa
+		}
+		pa.summary.ReviewCount++
+		pa.summary.Additions += ar.Additions
+		pa.summary.Deletions += ar.Deletions
+		pa.summary.FilesChanged += ar.FilesChanged
+		pa.summary.Critical += ar.CriticalCount
+		pa.summary.High += ar.HighCount
+		pa.summary.Medium += ar.MediumCount
+		pa.summary.Low += ar.LowCount
+		pa.totalSum += ar.ScoreTotal
+		pa.totalCnt++
+		if ar.ScoreArch > 0 {
+			pa.archSum += ar.ScoreArch
+			pa.archCnt++
+		}
+		if ar.ScoreQuality > 0 {
+			pa.qualSum += ar.ScoreQuality
+			pa.qualCnt++
+		}
+		if ar.ScoreSecurity > 0 {
+			pa.secSum += ar.ScoreSecurity
+			pa.secCnt++
+		}
+		if ar.ScoreMaint > 0 {
+			pa.maintSum += ar.ScoreMaint
+			pa.maintCnt++
+		}
+
+		repo := strings.TrimSpace(ar.RepoName)
+		proj, ok := pa.projects[repo]
+		if !ok {
+			proj = &projectAcc{repo: repo}
+			pa.projects[repo] = proj
+		}
+		proj.additions += ar.Additions
+		proj.deletions += ar.Deletions
+		proj.filesChanged += ar.FilesChanged
+		proj.scoreSum += ar.ScoreTotal
+		proj.scoreCnt++
+
+		var st parsedStats
+		if strings.TrimSpace(ar.Stats) != "" {
+			_ = json.Unmarshal([]byte(ar.Stats), &st)
+		}
+		if st.ChangeOrigin == "copied_import" {
+			continue
+		}
+
+		var picked []domain.ReviewFeature
+		for _, f := range st.Features {
+			fa := strings.ToLower(strings.TrimSpace(f.Author))
+			if fa == "" || fa == email {
+				picked = append(picked, f)
+			}
+		}
+		if len(picked) == 0 && len(st.Features) == 0 {
+			title := firstNonEmpty(st.CommitSubject, ar.TargetRef, repo)
+			picked = []domain.ReviewFeature{{
+				Title:  title,
+				Detail: firstSentence(ar.Summary),
+			}}
+		}
+		for _, f := range picked {
+			title := strings.TrimSpace(f.Title)
+			if title == "" {
+				continue
+			}
+			dedupKey := strings.ToLower(strings.TrimSpace(repo + "\x00" + title))
+			if _, exists := pa.seenFeature[dedupKey]; exists {
+				continue
+			}
+			pa.seenFeature[dedupKey] = struct{}{}
+			var reviewURL string
+			if baseURL != "" && ar.PublicToken != "" {
+				reviewURL = baseURL + "/author-reports/" + ar.PublicToken
+			}
+			proj.features = append(proj.features, notifier.ReportFeature{
+				Repo:      repo,
+				Title:     title,
+				Detail:    strings.TrimSpace(f.Detail),
+				Score:     ar.ScoreTotal,
+				ReportURL: reviewURL,
 			})
+			pa.summary.FeatureCount++
 		}
 	}
+
 	for _, f := range fs {
 		ff := notifier.ReportFinding{
 			Repo:     f.RepoName,
@@ -231,15 +356,37 @@ func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, err
 			Title:    f.Title,
 		}
 		key := strings.ToLower(strings.TrimSpace(f.Author))
-		if key != "" {
-			if idx, ok := personIdx[key]; ok {
-				data.persons[idx].findings = append(data.persons[idx].findings, ff)
-				continue
-			}
+		if pa, ok := byAuthor[key]; ok {
+			pa.summary.Findings = append(pa.summary.Findings, ff)
+			continue
 		}
 		data.orphans = append(data.orphans, ff)
 	}
-	sort.Slice(data.persons, func(i, j int) bool { return data.persons[i].name < data.persons[j].name })
+
+	data.persons = make([]notifier.PersonalReportSummary, 0, len(byAuthor))
+	for _, pa := range byAuthor {
+		pa.summary.AvgTotal = avgInt(pa.totalSum, pa.totalCnt)
+		pa.summary.AvgArch = avgInt(pa.archSum, pa.archCnt)
+		pa.summary.AvgQuality = avgInt(pa.qualSum, pa.qualCnt)
+		pa.summary.AvgSecurity = avgInt(pa.secSum, pa.secCnt)
+		pa.summary.AvgMaint = avgInt(pa.maintSum, pa.maintCnt)
+
+		projs := make([]notifier.ReportProject, 0, len(pa.projects))
+		for _, proj := range pa.projects {
+			projs = append(projs, notifier.ReportProject{
+				Repo:         proj.repo,
+				Additions:    proj.additions,
+				Deletions:    proj.deletions,
+				FilesChanged: proj.filesChanged,
+				AvgScore:     avgInt(proj.scoreSum, proj.scoreCnt),
+				Features:     proj.features,
+			})
+		}
+		sort.Slice(projs, func(i, j int) bool { return projs[i].Repo < projs[j].Repo })
+		pa.summary.Projects = projs
+		data.persons = append(data.persons, pa.summary)
+	}
+	sort.Slice(data.persons, func(i, j int) bool { return data.persons[i].Author < data.persons[j].Author })
 	return data, nil
 }
 

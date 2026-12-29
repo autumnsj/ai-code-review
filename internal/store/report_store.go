@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/ai-code-review/aicr/internal/domain"
@@ -48,8 +49,8 @@ func (s *Store) ReportRangeStats(ctx context.Context, since, until time.Time) (*
 // ListReviewsInRange 列出 [since, until) 窗口内结束的审查（按结束时间倒序），
 // 供日报/周报的审查清单使用。
 func (s *Store) ListReviewsInRange(ctx context.Context, since, until time.Time, limit int) ([]*domain.Review, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
+	if limit <= 0 || limit > 500 {
+		limit = 500
 	}
 	rows, err := s.db.QueryContext(ctx, s.rebind(
 		"SELECT "+reviewColumns()+", r.name FROM reviews rv JOIN repos r ON r.id=rv.repo_id "+
@@ -68,6 +69,29 @@ func (s *Store) ListReviewsInRange(ctx context.Context, since, until time.Time, 
 		out = append(out, rv)
 	}
 	return out, rows.Err()
+}
+
+// ListAuthorReportsInRange 列出 [since, until) 窗口内成功审查的所有按作者拆分报告（按审查结束时间倒序），
+// 供日报/周报按人和项目汇总功能、代码量与各维度评分。
+func (s *Store) ListAuthorReportsInRange(ctx context.Context, since, until time.Time, limit int) ([]*domain.ReviewAuthorReport, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(`
+		SELECT `+authorReportColumns+`
+		FROM review_author_reports rar
+		JOIN reviews rv ON rv.id = rar.review_id
+		JOIN repos r ON r.id = rv.repo_id
+		WHERE rv.status = 'succeeded'
+			AND rv.finished_at >= ? AND rv.finished_at < ?
+			AND rar.author <> ''
+		ORDER BY rv.finished_at DESC
+		LIMIT ?`), since, until, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAuthorReports(rows)
 }
 
 // RangeFinding 日报/周报重点问题清单中的一行（critical/high）。
@@ -121,7 +145,8 @@ type CreateReportInput struct {
 	PeriodStart time.Time // 统计窗口（北京时间）
 	PeriodEnd   time.Time
 	Title       string
-	Content     string // markdown 正文
+	Content     string // markdown 正文（完整版）
+	PublicToken string // 免登录公开报告 token
 	JobID       int64  // 关联 jobs.id；(job_id, author) 唯一，防重试重复落库
 }
 
@@ -130,16 +155,16 @@ func (s *Store) CreateReport(ctx context.Context, in CreateReportInput) error {
 	var query string
 	switch s.drv {
 	case DriverMySQL:
-		query = `INSERT INTO reports(kind, trigger_type, author, period_start, period_end, title, content, job_id)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		query = `INSERT INTO reports(kind, trigger_type, author, period_start, period_end, title, content, public_token, job_id)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON DUPLICATE KEY UPDATE id=id`
 	default:
-		query = `INSERT INTO reports(kind, trigger_type, author, period_start, period_end, title, content, job_id)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		query = `INSERT INTO reports(kind, trigger_type, author, period_start, period_end, title, content, public_token, job_id)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(job_id, author) DO NOTHING`
 	}
 	_, err := s.db.ExecContext(ctx, s.rebind(query),
-		in.Kind, in.TriggerType, in.Author, in.PeriodStart, in.PeriodEnd, in.Title, in.Content, in.JobID)
+		in.Kind, in.TriggerType, in.Author, in.PeriodStart.UTC(), in.PeriodEnd.UTC(), in.Title, in.Content, in.PublicToken, in.JobID)
 	return err
 }
 
@@ -163,7 +188,7 @@ func (s *Store) ListReports(ctx context.Context, author string, limit, offset in
 	}
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, s.rebind(`
-		SELECT id, kind, trigger_type, author, period_start, period_end, title, job_id, created_at
+		SELECT id, kind, trigger_type, author, period_start, period_end, title, public_token, job_id, created_at
 		FROM reports`+where+`
 		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`), args...)
@@ -174,10 +199,12 @@ func (s *Store) ListReports(ctx context.Context, author string, limit, offset in
 	var out []*domain.Report
 	for rows.Next() {
 		var r domain.Report
-		if err := rows.Scan(&r.ID, &r.Kind, &r.TriggerType, &r.Author, &r.PeriodStart, &r.PeriodEnd,
-			&r.Title, &r.JobID, &r.CreatedAt); err != nil {
+		var ps, pe, ca flexibleTime
+		if err := rows.Scan(&r.ID, &r.Kind, &r.TriggerType, &r.Author, &ps, &pe,
+			&r.Title, &r.PublicToken, &r.JobID, &ca); err != nil {
 			return nil, 0, err
 		}
+		r.PeriodStart, r.PeriodEnd, r.CreatedAt = ps.t, pe.t, ca.t
 		out = append(out, &r)
 	}
 	return out, total, rows.Err()
@@ -186,16 +213,41 @@ func (s *Store) ListReports(ctx context.Context, author string, limit, offset in
 // GetReport 按 id 查询报告（含 content 正文）；不存在返回 ErrNotFound。
 func (s *Store) GetReport(ctx context.Context, id int64) (*domain.Report, error) {
 	var r domain.Report
+	var ps, pe, ca flexibleTime
 	err := s.db.QueryRowContext(ctx, s.rebind(`
-		SELECT id, kind, trigger_type, author, period_start, period_end, title, content, job_id, created_at
+		SELECT id, kind, trigger_type, author, period_start, period_end, title, content, public_token, job_id, created_at
 		FROM reports WHERE id = ?`), id).
-		Scan(&r.ID, &r.Kind, &r.TriggerType, &r.Author, &r.PeriodStart, &r.PeriodEnd,
-			&r.Title, &r.Content, &r.JobID, &r.CreatedAt)
+		Scan(&r.ID, &r.Kind, &r.TriggerType, &r.Author, &ps, &pe,
+			&r.Title, &r.Content, &r.PublicToken, &r.JobID, &ca)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	r.PeriodStart, r.PeriodEnd, r.CreatedAt = ps.t, pe.t, ca.t
+	return &r, nil
+}
+
+// GetReportByToken 按免登录公开 token 查询报告（含 content 正文）；空 token 或不存在返回 ErrNotFound。
+func (s *Store) GetReportByToken(ctx context.Context, token string) (*domain.Report, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, ErrNotFound
+	}
+	var r domain.Report
+	var ps, pe, ca flexibleTime
+	err := s.db.QueryRowContext(ctx, s.rebind(`
+		SELECT id, kind, trigger_type, author, period_start, period_end, title, content, public_token, job_id, created_at
+		FROM reports WHERE public_token = ?`), token).
+		Scan(&r.ID, &r.Kind, &r.TriggerType, &r.Author, &ps, &pe,
+			&r.Title, &r.Content, &r.PublicToken, &r.JobID, &ca)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.PeriodStart, r.PeriodEnd, r.CreatedAt = ps.t, pe.t, ca.t
 	return &r, nil
 }

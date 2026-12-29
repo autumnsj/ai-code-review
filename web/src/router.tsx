@@ -17,12 +17,14 @@ import MembersPage from './pages/members'
 import SettingsPage from './pages/settings'
 import PublicReportPage from './pages/public/report'
 import PublicAuthorReportPage from './pages/public/authorReport'
+import PublicWorkReportPage from './pages/public/workReport'
 
 export const router = createBrowserRouter([
   { path: '/login', element: <RequireBootstrap><LoginPage /></RequireBootstrap> },
   { path: '/setup', element: <SetupPage /> },
   { path: '/reports/:token', element: <PublicReportPage /> },
   { path: '/author-reports/:token', element: <PublicAuthorReportPage /> },
+  { path: '/work-reports/:token', element: <PublicWorkReportPage /> },
   {
     path: '/admin',
     element: <RequireBootstrap><AdminLayout /></RequireBootstrap>,

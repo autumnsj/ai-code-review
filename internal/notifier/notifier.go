@@ -283,10 +283,11 @@ type ReportReview struct {
 // ReportFeature 日报/周报「本期完成功能」清单中的一条。
 // 来自 AI 看代码判断的功能/工作项（pi-agent features）；老审查回退为一条审查标题。
 type ReportFeature struct {
-	Repo   string
-	Title  string
-	Detail string
-	Score  int
+	Repo      string
+	Title     string
+	Detail    string
+	Score     int
+	ReportURL string // 单次个人审查公开报告链接（完整版日报/周报展示）
 }
 
 // ReportFinding 日报/周报「重点问题」清单中的一条（critical/high）。
@@ -299,6 +300,38 @@ type ReportFinding struct {
 	Author   string
 }
 
+// ReportProject 个人报告中单个项目的汇总数据。
+type ReportProject struct {
+	Repo         string
+	Additions    int
+	Deletions    int
+	FilesChanged int
+	AvgScore     int
+	Features     []ReportFeature
+}
+
+// PersonalReportSummary 某位成员在周期内的个人工作日报/周报汇总数据。
+type PersonalReportSummary struct {
+	Author       string
+	ReviewCount  int
+	FeatureCount int
+	Additions    int
+	Deletions    int
+	FilesChanged int
+	AvgTotal     int
+	AvgArch      int
+	AvgQuality   int
+	AvgSecurity  int
+	AvgMaint     int
+	Critical     int
+	High         int
+	Medium       int
+	Low          int
+	Projects     []ReportProject
+	Findings     []ReportFinding
+	ReportURL    string // 该成员本周期完整日报/周报公开链接
+}
+
 // reportPeriod 返回报告类型对应的中文词与统计周期文案（窗口 [start, end)，北京时间）。
 func reportPeriod(kind string, start, end time.Time) (word, period string) {
 	word, period = "日报", start.Format("2006-01-02")+"（全天）"
@@ -309,53 +342,262 @@ func reportPeriod(kind string, start, end time.Time) (word, period string) {
 	return word, period
 }
 
-// BuildPersonalReportMarkdown 生成某位成员的个人工作日报/周报（考核对人、一人一份）。
-// features/findings 均已归属到该成员：AI 判断的功能清单 + 其名下重点问题，不含他人内容。
-func BuildPersonalReportMarkdown(kind string, start, end time.Time, author string, features []ReportFeature, findings []ReportFinding) string {
+// formatFourDims 在至少有一项维度分 > 0 时格式化四维均分。
+func formatFourDims(arch, qual, sec, maint int) string {
+	if arch <= 0 && qual <= 0 && sec <= 0 && maint <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("（架构 %d / 质量 %d / 安全 %d / 可维护 %d）", arch, qual, sec, maint)
+}
+
+// BuildPersonalReportMarkdown 生成某位成员的推送摘要版工作日报/周报（适配企微 4KB 限制，附完整报告链接）。
+func BuildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalReportSummary, reportURL string) string {
+	return buildPersonalReportMarkdown(kind, start, end, p, false, reportURL)
+}
+
+// BuildPersonalReportFullMarkdown 生成某位成员的完整工作日报/周报（不截断功能、详情与重点问题，附单次审查链接）。
+func BuildPersonalReportFullMarkdown(kind string, start, end time.Time, p PersonalReportSummary) string {
+	return buildPersonalReportMarkdown(kind, start, end, p, true, "")
+}
+
+func buildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalReportSummary, full bool, reportURL string) string {
 	word, period := reportPeriod(kind, start, end)
-	md := fmt.Sprintf("## 📝 %s 的工作%s（%s）\n", author, word, start.Format("2006-01-02"))
+	md := fmt.Sprintf("## 📝 %s 的工作%s（%s）\n", p.Author, word, start.Format("2006-01-02"))
 	md += fmt.Sprintf("**统计周期**：%s（北京时间）\n", period)
 
-	n := len(features)
-	avg := 0
-	if n > 0 {
-		sum := 0
-		for _, f := range features {
-			sum += f.Score
-		}
-		avg = int(math.Round(float64(sum) / float64(n)))
-	}
-	crit, high := 0, 0
-	for _, f := range findings {
-		if f.Severity == "critical" {
-			crit++
-		} else {
-			high++
-		}
-	}
-	md += fmt.Sprintf("> 本期完成 **%d** 个功能，平均 <font color=\"%s\">**%d**</font> 分；重点问题 🔴 %d / 🟠 %d\n",
-		n, scoreColor(avg), avg, crit, high)
+	md += fmt.Sprintf("> 完成 **%d** 项功能（涉及 **%d** 个项目）｜代码量 **+%d / -%d**（%d 文件，%d 次审查）\n",
+		p.FeatureCount, len(p.Projects), p.Additions, p.Deletions, p.FilesChanged, p.ReviewCount)
+	md += fmt.Sprintf("> 综合均分 <font color=\"%s\">**%d**</font> 分%s｜重点问题 🔴 %d / 🟠 %d\n",
+		scoreColor(p.AvgTotal), p.AvgTotal, formatFourDims(p.AvgArch, p.AvgQuality, p.AvgSecurity, p.AvgMaint), p.Critical, p.High)
 
-	md += "\n**🧑‍💻 本期完成功能**\n"
-	for _, f := range features {
-		subject := truncateRune(firstNonEmpty(f.Title, f.Repo), 42)
-		line := fmt.Sprintf("- ✅ [%s] %s", f.Repo, subject)
-		if desc := truncateRune(f.Detail, 70); desc != "" {
-			line += "：" + desc
+	const maxFeaturesShown = 12
+	shown := 0
+	omitted := 0
+	if len(p.Projects) > 0 {
+		md += "\n**🧑‍💻 项目与完成功能**\n"
+		for _, proj := range p.Projects {
+			if !full && shown >= maxFeaturesShown {
+				omitted += len(proj.Features)
+				continue
+			}
+			md += fmt.Sprintf("\n**📦 %s**（+%d / -%d，%d 文件，均分 <font color=\"%s\">**%d**</font>）\n",
+				proj.Repo, proj.Additions, proj.Deletions, proj.FilesChanged, scoreColor(proj.AvgScore), proj.AvgScore)
+			if len(proj.Features) == 0 {
+				md += "- （本周期无新增功能项，仅代码改动/导入记录）\n"
+				continue
+			}
+			for _, f := range proj.Features {
+				if !full && shown >= maxFeaturesShown {
+					omitted++
+					continue
+				}
+				subject := firstNonEmpty(f.Title, proj.Repo)
+				desc := strings.TrimSpace(f.Detail)
+				if !full {
+					subject = truncateRune(subject, 42)
+					desc = truncateRune(desc, 65)
+				}
+				line := fmt.Sprintf("- ✅ **%s**", subject)
+				if desc != "" {
+					line += "：" + desc
+				}
+				line += fmt.Sprintf("（<font color=\"%s\">**%d**</font> 分）", scoreColor(f.Score), f.Score)
+				if full && f.ReportURL != "" {
+					line += fmt.Sprintf(" · [审查详情](%s)", f.ReportURL)
+				}
+				md += line + "\n"
+				shown++
+			}
 		}
-		line += fmt.Sprintf("（<font color=\"%s\">**%d**</font> 分）\n", scoreColor(f.Score), f.Score)
-		md += line
+		if !full && omitted > 0 {
+			if reportURL != "" {
+				md += fmt.Sprintf("\n> …其余 %d 项功能已省略，[点击查看完整报告](%s)\n", omitted, reportURL)
+			} else {
+				md += fmt.Sprintf("\n> …其余 %d 项功能已省略，请在平台查看完整记录\n", omitted)
+			}
+		}
 	}
 
-	if len(findings) > 0 {
+	if len(p.Findings) > 0 {
 		md += "\n**🚨 需关注的重点问题**\n"
-		for _, f := range findings {
+		const maxFindingsShown = 5
+		limit := len(p.Findings)
+		if !full && limit > maxFindingsShown {
+			limit = maxFindingsShown
+		}
+		for _, f := range p.Findings[:limit] {
 			mark := "🟠"
 			if f.Severity == "critical" {
 				mark = "🔴"
 			}
-			md += fmt.Sprintf("- %s **[%s]** `%s` %s\n", mark, f.Repo, f.Location, truncateRune(f.Title, 46))
+			title := strings.TrimSpace(f.Title)
+			if !full {
+				title = truncateRune(title, 46)
+			}
+			md += fmt.Sprintf("- %s **[%s]** `%s` %s\n", mark, f.Repo, f.Location, title)
 		}
+		if !full && len(p.Findings) > maxFindingsShown {
+			if reportURL != "" {
+				md += fmt.Sprintf("> …其余 %d 条重点问题，[点击查看完整报告](%s)\n", len(p.Findings)-maxFindingsShown, reportURL)
+			} else {
+				md += fmt.Sprintf("> …其余 %d 条重点问题请在平台查看\n", len(p.Findings)-maxFindingsShown)
+			}
+		}
+	}
+	if !full && reportURL != "" {
+		md += fmt.Sprintf("\n[📄 查看完整报告](%s)\n", reportURL)
+	}
+	return md
+}
+
+// BuildTeamSummaryMarkdown 生成团队工作日报/周报总览推送版（合并异常提醒到末尾，附完整报告链接）。
+// 无任何审查记录时返回存活简报。
+func BuildTeamSummaryMarkdown(kind string, start, end time.Time, persons []PersonalReportSummary, failed []ReportReview, orphanFindings []ReportFinding, hasAnyReview bool, reportURL string) string {
+	return buildTeamSummaryMarkdown(kind, start, end, persons, failed, orphanFindings, hasAnyReview, false, reportURL)
+}
+
+// BuildTeamSummaryFullMarkdown 生成团队工作日报/周报总览完整版（不截断异常，成员名可链接至个人完整报告）。
+func BuildTeamSummaryFullMarkdown(kind string, start, end time.Time, persons []PersonalReportSummary, failed []ReportReview, orphanFindings []ReportFinding, hasAnyReview bool) string {
+	return buildTeamSummaryMarkdown(kind, start, end, persons, failed, orphanFindings, hasAnyReview, true, "")
+}
+
+func buildTeamSummaryMarkdown(kind string, start, end time.Time, persons []PersonalReportSummary, failed []ReportReview, orphanFindings []ReportFinding, hasAnyReview bool, full bool, reportURL string) string {
+	word, period := reportPeriod(kind, start, end)
+	periodLine := fmt.Sprintf("**统计周期**：%s（北京时间）\n", period)
+
+	if !hasAnyReview {
+		md := fmt.Sprintf("## 📊 团队工作%s总览（%s）\n%s\n本周期暂无代码审查记录。\n",
+			word, start.Format("2006-01-02"), periodLine)
+		if !full && reportURL != "" {
+			md += fmt.Sprintf("\n[📄 查看完整团队报告](%s)\n", reportURL)
+		}
+		return md
+	}
+
+	repoSet := map[string]struct{}{}
+	totalFeatures := 0
+	totalAdd, totalDel, totalFiles := 0, 0, 0
+	totalCrit, totalHigh := 0, 0
+	weightedScore, totalReviews := 0, 0
+	for _, p := range persons {
+		totalFeatures += p.FeatureCount
+		totalAdd += p.Additions
+		totalDel += p.Deletions
+		totalFiles += p.FilesChanged
+		totalCrit += p.Critical
+		totalHigh += p.High
+		weightedScore += p.AvgTotal * p.ReviewCount
+		totalReviews += p.ReviewCount
+		for _, proj := range p.Projects {
+			if proj.Repo != "" {
+				repoSet[proj.Repo] = struct{}{}
+			}
+		}
+	}
+	for _, f := range orphanFindings {
+		if f.Severity == "critical" {
+			totalCrit++
+		} else {
+			totalHigh++
+		}
+	}
+	avgScore := 0
+	if totalReviews > 0 {
+		avgScore = int(math.Round(float64(weightedScore) / float64(totalReviews)))
+	}
+
+	md := fmt.Sprintf("## 📊 团队工作%s总览（%s）\n%s", word, start.Format("2006-01-02"), periodLine)
+	md += fmt.Sprintf("> 活跃成员 **%d** 人｜涉及项目 **%d** 个｜完成功能 **%d** 项\n",
+		len(persons), len(repoSet), totalFeatures)
+	md += fmt.Sprintf("> 总代码量 **+%d / -%d**（%d 文件）｜团队均分 <font color=\"%s\">**%d**</font> 分｜重点问题 🔴 %d / 🟠 %d\n",
+		totalAdd, totalDel, totalFiles, scoreColor(avgScore), avgScore, totalCrit, totalHigh)
+
+	if len(persons) > 0 {
+		sorted := append([]PersonalReportSummary(nil), persons...)
+		sort.Slice(sorted, func(i, j int) bool {
+			ci, cj := sorted[i].Additions+sorted[i].Deletions, sorted[j].Additions+sorted[j].Deletions
+			if ci != cj {
+				return ci > cj
+			}
+			if sorted[i].FeatureCount != sorted[j].FeatureCount {
+				return sorted[i].FeatureCount > sorted[j].FeatureCount
+			}
+			return sorted[i].Author < sorted[j].Author
+		})
+		md += "\n**👥 成员产出速览**\n"
+		for _, p := range sorted {
+			repos := make([]string, 0, len(p.Projects))
+			for _, proj := range p.Projects {
+				if proj.Repo != "" {
+					repos = append(repos, proj.Repo)
+				}
+			}
+			repoText := ""
+			if len(repos) > 0 {
+				repoText = "（" + strings.Join(repos, "、") + "）"
+			}
+			name := fmt.Sprintf("**%s**", p.Author)
+			if full && p.ReportURL != "" {
+				name = fmt.Sprintf("**[%s](%s)**", p.Author, p.ReportURL)
+			}
+			md += fmt.Sprintf("- %s：%d 项功能 · +%d / -%d · 均分 <font color=\"%s\">**%d**</font>%s\n",
+				name, p.FeatureCount, p.Additions, p.Deletions, scoreColor(p.AvgTotal), p.AvgTotal, repoText)
+		}
+	}
+
+	if len(failed) > 0 || len(orphanFindings) > 0 {
+		md += "\n**⚠️ 本期异常提醒**\n"
+		if len(failed) > 0 {
+			const maxFailed = 10
+			limit := len(failed)
+			if !full && limit > maxFailed {
+				limit = maxFailed
+			}
+			for _, r := range failed[:limit] {
+				commit := shortSHA(r.Commit)
+				errMsg := strings.TrimSpace(r.Error)
+				if !full {
+					errMsg = truncateRune(errMsg, 50)
+				}
+				md += fmt.Sprintf("- ❌ [%s] %s `%s`：%s\n",
+					r.Repo, firstNonEmpty(r.Ref, "-"), commit, errMsg)
+			}
+			if !full && len(failed) > maxFailed {
+				if reportURL != "" {
+					md += fmt.Sprintf("> …其余 %d 条失败审查，[点击查看完整团队报告](%s)\n", len(failed)-maxFailed, reportURL)
+				} else {
+					md += fmt.Sprintf("> …其余 %d 条失败审查请在平台查看\n", len(failed)-maxFailed)
+				}
+			}
+		}
+		if len(orphanFindings) > 0 {
+			const maxOrphan = 10
+			limit := len(orphanFindings)
+			if !full && limit > maxOrphan {
+				limit = maxOrphan
+			}
+			for _, f := range orphanFindings[:limit] {
+				mark := "🟠"
+				if f.Severity == "critical" {
+					mark = "🔴"
+				}
+				title := strings.TrimSpace(f.Title)
+				if !full {
+					title = truncateRune(title, 42)
+				}
+				md += fmt.Sprintf("- %s **[%s]** `%s` %s（未归属责任人）\n", mark, f.Repo, f.Location, title)
+			}
+			if !full && len(orphanFindings) > maxOrphan {
+				if reportURL != "" {
+					md += fmt.Sprintf("> …其余 %d 条未归属重点问题，[点击查看完整团队报告](%s)\n", len(orphanFindings)-maxOrphan, reportURL)
+				} else {
+					md += fmt.Sprintf("> …其余 %d 条未归属重点问题请在平台查看\n", len(orphanFindings)-maxOrphan)
+				}
+			}
+		}
+	}
+	if !full && reportURL != "" {
+		md += fmt.Sprintf("\n[📄 查看完整团队报告](%s)\n", reportURL)
 	}
 	return md
 }

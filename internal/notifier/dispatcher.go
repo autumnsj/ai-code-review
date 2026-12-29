@@ -24,6 +24,14 @@ func NewDispatcher(st *store.Store, log *zap.Logger, baseURL string) *Dispatcher
 	return &Dispatcher{store: st, log: log, baseURL: baseURL}
 }
 
+// BaseURL 返回去除末尾斜杠后的对外访问根地址；receiver 为 nil 时返回空串。
+func (d *Dispatcher) BaseURL() string {
+	if d == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(d.baseURL), "/")
+}
+
 func (d *Dispatcher) channels(ctx context.Context) ([]Channel, error) {
 	var chs []Channel
 	if err := d.store.GetSetting(ctx, settingsKey, &chs); err != nil {

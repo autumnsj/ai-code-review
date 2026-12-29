@@ -1,8 +1,10 @@
 package notifier
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ai-code-review/aicr/internal/domain"
 )
@@ -82,5 +84,188 @@ func TestBuildMarkdown_BriefSummaryAndFeatures(t *testing.T) {
 	}
 	if !strings.Contains(md, "**涉及功能**：功能A；功能B；功能C") || strings.Contains(md, "功能D") {
 		t.Fatalf("expected top 3 features, got:\n%s", md)
+	}
+}
+
+func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
+	start := time.Date(2026, 12, 27, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	end := start.AddDate(0, 0, 1)
+
+	feats := make([]ReportFeature, 0, 14)
+	for i := 1; i <= 14; i++ {
+		feats = append(feats, ReportFeature{
+			Repo:      "proj-a",
+			Title:     fmt.Sprintf("功能%02d", i),
+			Detail:    "完成核心接口开发",
+			Score:     85,
+			ReportURL: fmt.Sprintf("https://aicr.example/author-reports/tok-%02d", i),
+		})
+	}
+	findings := make([]ReportFinding, 0, 6)
+	for i := 1; i <= 6; i++ {
+		sev := "high"
+		if i == 1 {
+			sev = "critical"
+		}
+		findings = append(findings, ReportFinding{
+			Repo:     "proj-a",
+			Severity: sev,
+			Location: fmt.Sprintf("svc/a.go:%d", i),
+			Title:    fmt.Sprintf("问题%d", i),
+		})
+	}
+
+	p := PersonalReportSummary{
+		Author:       "张三",
+		ReviewCount:  3,
+		FeatureCount: 14,
+		Additions:    320,
+		Deletions:    45,
+		FilesChanged: 12,
+		AvgTotal:     86,
+		AvgArch:      88,
+		AvgQuality:   84,
+		AvgSecurity:  90,
+		AvgMaint:     82,
+		Critical:     1,
+		High:         5,
+		Projects: []ReportProject{
+			{
+				Repo:         "proj-a",
+				Additions:    200,
+				Deletions:    30,
+				FilesChanged: 8,
+				AvgScore:     85,
+				Features:     feats,
+			},
+			{
+				Repo:         "proj-b",
+				Additions:    120,
+				Deletions:    15,
+				FilesChanged: 4,
+				AvgScore:     88,
+				Features: []ReportFeature{
+					{Repo: "proj-b", Title: "不会被展示的功能", Score: 88},
+				},
+			},
+		},
+		Findings: findings,
+	}
+
+	workURL := "https://aicr.example/work-reports/tok-alice"
+	md := BuildPersonalReportMarkdown("daily", start, end, p, workURL)
+	for _, want := range []string{
+		"## 📝 张三 的工作日报（2026-12-27）",
+		"完成 **14** 项功能（涉及 **2** 个项目）｜代码量 **+320 / -45**（12 文件，3 次审查）",
+		"（架构 88 / 质量 84 / 安全 90 / 可维护 82）",
+		"重点问题 🔴 1 / 🟠 5",
+		"**📦 proj-a**（+200 / -30，8 文件",
+		"- ✅ **功能01**：完成核心接口开发",
+		"…其余 3 项功能已省略，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
+		"…其余 1 条重点问题，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
+		"[📄 查看完整报告](https://aicr.example/work-reports/tok-alice)",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("expected %q in markdown:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "功能13") || strings.Contains(md, "不会被展示的功能") {
+		t.Fatalf("expected features beyond 12 to be truncated, got:\n%s", md)
+	}
+
+	fullMD := BuildPersonalReportFullMarkdown("daily", start, end, p)
+	for _, want := range []string{
+		"功能13",
+		"功能14",
+		"不会被展示的功能",
+		"问题6",
+		"[审查详情](https://aicr.example/author-reports/tok-14)",
+	} {
+		if !strings.Contains(fullMD, want) {
+			t.Fatalf("expected %q in full markdown:\n%s", want, fullMD)
+		}
+	}
+	if strings.Contains(fullMD, "已省略") {
+		t.Fatalf("did not expect truncation notice in full markdown:\n%s", fullMD)
+	}
+}
+
+func TestBuildTeamSummaryMarkdown_NormalAndEmpty(t *testing.T) {
+	start := time.Date(2026, 12, 21, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	end := start.AddDate(0, 0, 7)
+
+	emptyMD := BuildTeamSummaryMarkdown("weekly", start, end, nil, nil, nil, false, "https://aicr.example/work-reports/empty")
+	if !strings.Contains(emptyMD, "本周期暂无代码审查记录") ||
+		!strings.Contains(emptyMD, "2026-12-21 ～ 2026-12-27") ||
+		!strings.Contains(emptyMD, "[📄 查看完整团队报告](https://aicr.example/work-reports/empty)") {
+		t.Fatalf("unexpected empty weekly summary:\n%s", emptyMD)
+	}
+
+	persons := []PersonalReportSummary{
+		{
+			Author:       "Alice",
+			ReviewCount:  2,
+			FeatureCount: 3,
+			Additions:    100,
+			Deletions:    20,
+			FilesChanged: 5,
+			AvgTotal:     80,
+			Critical:     1,
+			Projects:     []ReportProject{{Repo: "repo-1"}, {Repo: "repo-2"}},
+			ReportURL:    "https://aicr.example/work-reports/alice",
+		},
+		{
+			Author:       "Bob",
+			ReviewCount:  1,
+			FeatureCount: 2,
+			Additions:    300,
+			Deletions:    50,
+			FilesChanged: 8,
+			AvgTotal:     92,
+			High:         2,
+			Projects:     []ReportProject{{Repo: "repo-2"}},
+			ReportURL:    "https://aicr.example/work-reports/bob",
+		},
+	}
+	failed := make([]ReportReview, 0, 12)
+	for i := 1; i <= 12; i++ {
+		failed = append(failed, ReportReview{Repo: "repo-1", Ref: "main", Commit: "1234567890", Error: fmt.Sprintf("timeout-%d", i)})
+	}
+	orphans := []ReportFinding{
+		{Repo: "repo-2", Severity: "high", Location: "x.go:10", Title: "无主问题"},
+	}
+
+	teamURL := "https://aicr.example/work-reports/team"
+	md := BuildTeamSummaryMarkdown("weekly", start, end, persons, failed, orphans, true, teamURL)
+	for _, want := range []string{
+		"## 📊 团队工作周报总览（2026-12-21）",
+		"活跃成员 **2** 人｜涉及项目 **2** 个｜完成功能 **5** 项",
+		"总代码量 **+400 / -70**（13 文件）｜团队均分 <font color=\"info\">**84**</font> 分｜重点问题 🔴 1 / 🟠 3",
+		"**⚠️ 本期异常提醒**",
+		"timeout-1",
+		"…其余 2 条失败审查，[点击查看完整团队报告](https://aicr.example/work-reports/team)",
+		"无主问题（未归属责任人）",
+		"[📄 查看完整团队报告](https://aicr.example/work-reports/team)",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("expected %q in team summary:\n%s", want, md)
+		}
+	}
+	if strings.Index(md, "**Bob**") > strings.Index(md, "**Alice**") {
+		t.Fatalf("expected Bob (higher churn) before Alice, got:\n%s", md)
+	}
+
+	fullMD := BuildTeamSummaryFullMarkdown("weekly", start, end, persons, failed, orphans, true)
+	for _, want := range []string{
+		"**[Bob](https://aicr.example/work-reports/bob)**",
+		"**[Alice](https://aicr.example/work-reports/alice)**",
+		"timeout-12",
+	} {
+		if !strings.Contains(fullMD, want) {
+			t.Fatalf("expected %q in full team summary:\n%s", want, fullMD)
+		}
+	}
+	if strings.Contains(fullMD, "其余 2 条失败审查") {
+		t.Fatalf("did not expect truncation in full team summary:\n%s", fullMD)
 	}
 }

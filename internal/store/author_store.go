@@ -28,7 +28,20 @@ func (f *flexibleTime) Scan(v any) error {
 			f.t = time.Time{}
 			return nil
 		}
+		cleaned := x
+		if idx := strings.Index(cleaned, " m="); idx > 0 {
+			cleaned = cleaned[:idx]
+		}
+		if parts := strings.Fields(cleaned); len(parts) == 4 {
+			if t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700", strings.Join(parts[:3], " ")); err == nil {
+				f.t = t
+				return nil
+			}
+		}
 		for _, layout := range []string{
+			"2006-01-02 15:04:05.999999999 -0700",
+			"2006-01-02 15:04:05.999999999 -0700 MST",
+			"2006-01-02 15:04:05 -0700 MST",
 			"2006-01-02 15:04:05.999999999-07:04:05",
 			"2006-01-02 15:04:05.999999999-07:00",
 			"2006-01-02T15:04:05.999999999-07:00",
@@ -36,7 +49,7 @@ func (f *flexibleTime) Scan(v any) error {
 			time.RFC3339Nano,
 			time.RFC3339,
 		} {
-			if t, err := time.Parse(layout, x); err == nil {
+			if t, err := time.Parse(layout, cleaned); err == nil {
 				f.t = t
 				return nil
 			}

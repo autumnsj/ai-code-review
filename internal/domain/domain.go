@@ -384,7 +384,7 @@ func (l ReviewLimits) Normalize() ReviewLimits {
 
 // 定时报告（日报/周报）默认值与配置（settings.report_schedules）。
 const (
-	DefaultReportSendAt  = "09:00" // 北京时间默认推送时间
+	DefaultReportSendAt  = "08:00" // 北京时间默认推送时间
 	DefaultReportWeekday = 1      // 周报默认周一（1=周一…7=周日）
 )
 
@@ -428,6 +428,7 @@ type Report struct {
 	PeriodEnd   time.Time `json:"period_end"`
 	Title       string    `json:"title"`
 	Content     string    `json:"content,omitempty"` // 列表查询不填充
+	PublicToken string    `json:"public_token,omitempty"`
 	JobID       int64     `json:"job_id"`
 	CreatedAt   time.Time `json:"created_at"`
 }

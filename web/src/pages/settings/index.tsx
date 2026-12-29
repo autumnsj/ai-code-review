@@ -363,12 +363,12 @@ function ScheduledReportsPane() {
       settingsApi.updateReportSchedules({
         daily: {
           enabled: !!v.daily?.enabled,
-          send_at: v.daily?.send_at ? v.daily.send_at.format('HH:mm') : '09:00',
+          send_at: v.daily?.send_at ? v.daily.send_at.format('HH:mm') : '08:00',
           weekday: 1,
         },
         weekly: {
           enabled: !!v.weekly?.enabled,
-          send_at: v.weekly?.send_at ? v.weekly.send_at.format('HH:mm') : '09:00',
+          send_at: v.weekly?.send_at ? v.weekly.send_at.format('HH:mm') : '08:00',
           weekday: v.weekly?.weekday || 1,
         },
       }),
@@ -407,9 +407,10 @@ function ScheduledReportsPane() {
   return (
     <Card loading={isLoading} style={{ maxWidth: 720 }}>
       <Typography.Paragraph type="secondary">
-        到点自动生成团队工作日报/周报并推送到「通知」页中<b>所有启用的渠道</b>，代替人工写日报：
-        按成员汇总本期完成的功能工作（取自审查的 PR/提交标题与 AI 功能概述），并附重点问题提醒。
-        日报汇总前一天全天，周报汇总前 7 天；时间均为北京时间，周期内没有审查记录也会发送简报。默认关闭。
+        到点自动生成团队总览与个人工作日报/周报并推送到「通知」页中<b>所有启用的渠道</b>：
+        包含团队总览（活跃人数、项目数、功能数、总代码量、平均分与重点问题）及每人一份按项目分组的报告
+        （完成的功能与实现内容、增删行数、四维质量评分与重点问题提醒）。
+        日报默认每天 08:00 汇总前一天全天，周报默认每周一 08:00 汇总前 7 天；时间均为北京时间，周期内没有审查记录也会发送简报。默认关闭。
         已发送的报告可在 <Link to="/admin/reports">报告记录</Link> 回看。
       </Typography.Paragraph>
       <Form form={form} layout="vertical" onFinish={(v) => save.mutate(v)}>
@@ -426,7 +427,7 @@ function ScheduledReportsPane() {
           <Form.Item label="每天推送时间" name={['daily', 'send_at']} rules={[{ required: true }]}>
             <TimePicker format="HH:mm" minuteStep={5} allowClear={false} showNow={false} style={{ width: 160 }} />
           </Form.Item>
-          <Typography.Text type="secondary">每天定时汇总前一天每位成员完成的功能工作（PR/提交 + AI 功能概述），并附重点问题。</Typography.Text>
+          <Typography.Text type="secondary">每天定时发送团队总览与每人一份按项目分组的工作日报（功能、代码量、质量评分与重点问题）。</Typography.Text>
         </Card>
         <Card
           size="small"
@@ -447,7 +448,7 @@ function ScheduledReportsPane() {
             </Form.Item>
           </Space>
           <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-            每周定时汇总前 7 天每位成员完成的功能工作。
+            每周定时发送团队总览与每人一份按项目分组的工作周报（汇总前 7 天的功能、代码量、质量评分与重点问题）。
           </Typography.Paragraph>
         </Card>
         <Space>

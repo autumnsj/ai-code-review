@@ -10,6 +10,7 @@ export interface Report {
   period_end: string
   title: string
   content?: string
+  public_token?: string
   job_id: number
   created_at: string
 }
@@ -18,4 +19,6 @@ export const reportsApi = {
   list: (params: { page?: number; page_size?: number; author?: string } = {}) =>
     http.get<{ items: Report[]; total: number }>('/api/admin/reports', { params }).then(r => r.data),
   get: (id: number) => http.get<Report>(`/api/admin/reports/${id}`).then(r => r.data),
+  getPublic: (token: string) =>
+    http.get<{ report: Report }>(`/public/work-reports/${token}`).then(r => r.data.report),
 }

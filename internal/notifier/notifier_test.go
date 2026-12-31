@@ -165,13 +165,16 @@ func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
 		"重点问题 🔴 1 / 🟠 5",
 		"**📦 proj-a**（+200 / -30，8 文件",
 		"- ✅ **功能01**：完成核心接口开发",
-		"…其余 7 项功能已省略，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
-		"…其余 1 条重点问题，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
+		"…其余 7 项功能已省略，详见下方完整报告",
+		"…其余 1 条重点问题，详见下方完整报告",
 		"[📄 查看完整报告](https://aicr.example/work-reports/tok-alice)",
 	} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("expected %q in markdown:\n%s", want, md)
 		}
+	}
+	if got := strings.Count(md, workURL); got != 1 {
+		t.Fatalf("expected report URL to appear once, got %d:\n%s", got, md)
 	}
 	if strings.Contains(md, "功能09") || strings.Contains(md, "不会被展示的功能") {
 		t.Fatalf("expected features beyond 8 to be truncated, got:\n%s", md)
@@ -247,13 +250,16 @@ func TestBuildTeamSummaryMarkdown_NormalAndEmpty(t *testing.T) {
 		"总代码量 **+400 / -70**（13 文件）｜团队均分 <font color=\"info\">**84**</font> 分｜重点问题 🔴 1 / 🟠 3",
 		"**⚠️ 本期异常提醒**",
 		"timeout-1",
-		"…其余 2 条失败审查，[点击查看完整团队报告](https://aicr.example/work-reports/team)",
+		"…其余 2 条失败审查，详见下方完整团队报告",
 		"无主问题（未归属责任人）",
 		"[📄 查看完整团队报告](https://aicr.example/work-reports/team)",
 	} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("expected %q in team summary:\n%s", want, md)
 		}
+	}
+	if got := strings.Count(md, teamURL); got != 1 {
+		t.Fatalf("expected team report URL to appear once, got %d:\n%s", got, md)
 	}
 	if strings.Index(md, "**Bob**") > strings.Index(md, "**Alice**") {
 		t.Fatalf("expected Bob (higher churn) before Alice, got:\n%s", md)

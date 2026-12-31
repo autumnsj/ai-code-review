@@ -425,7 +425,7 @@ func buildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalRe
 		}
 		if !full && omitted > 0 {
 			if reportURL != "" {
-				md += fmt.Sprintf("\n> …其余 %d 项功能已省略，[点击查看完整报告](%s)\n", omitted, reportURL)
+				md += fmt.Sprintf("\n> …其余 %d 项功能已省略，详见下方完整报告\n", omitted)
 			} else {
 				md += fmt.Sprintf("\n> …其余 %d 项功能已省略，请在平台查看完整记录\n", omitted)
 			}
@@ -452,7 +452,7 @@ func buildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalRe
 		}
 		if !full && len(p.Findings) > maxFindingsShown {
 			if reportURL != "" {
-				md += fmt.Sprintf("> …其余 %d 条重点问题，[点击查看完整报告](%s)\n", len(p.Findings)-maxFindingsShown, reportURL)
+				md += fmt.Sprintf("> …其余 %d 条重点问题，详见下方完整报告\n", len(p.Findings)-maxFindingsShown)
 			} else {
 				md += fmt.Sprintf("> …其余 %d 条重点问题请在平台查看\n", len(p.Findings)-maxFindingsShown)
 			}
@@ -578,7 +578,7 @@ func buildTeamSummaryMarkdown(kind string, start, end time.Time, persons []Perso
 			}
 			if !full && len(failed) > maxFailed {
 				if reportURL != "" {
-					md += fmt.Sprintf("> …其余 %d 条失败审查，[点击查看完整团队报告](%s)\n", len(failed)-maxFailed, reportURL)
+					md += fmt.Sprintf("> …其余 %d 条失败审查，详见下方完整团队报告\n", len(failed)-maxFailed)
 				} else {
 					md += fmt.Sprintf("> …其余 %d 条失败审查请在平台查看\n", len(failed)-maxFailed)
 				}
@@ -603,7 +603,7 @@ func buildTeamSummaryMarkdown(kind string, start, end time.Time, persons []Perso
 			}
 			if !full && len(orphanFindings) > maxOrphan {
 				if reportURL != "" {
-					md += fmt.Sprintf("> …其余 %d 条未归属重点问题，[点击查看完整团队报告](%s)\n", len(orphanFindings)-maxOrphan, reportURL)
+					md += fmt.Sprintf("> …其余 %d 条未归属重点问题，详见下方完整团队报告\n", len(orphanFindings)-maxOrphan)
 				} else {
 					md += fmt.Sprintf("> …其余 %d 条未归属重点问题请在平台查看\n", len(orphanFindings)-maxOrphan)
 				}

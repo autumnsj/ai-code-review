@@ -765,8 +765,8 @@ async function main() {
       "2. findings 的 category 必须取自给定维度 key，severity 只能是 critical | high | medium | low | info（info 不扣分）。",
       "3. 按每个维度评分标准独立打分（0-100），并在 rationale 中说明依据。",
       "4. 只报告真实、可定位的问题，file_path/line 必须准确；覆盖功能/业务逻辑/边界/异常/接口契约问题，不要只报风格。",
-      "5. summary 用中文，第一句必须是「本次改动实现了什么功能」的一句话概括，随后概述质量与主要问题。",
-      "6. features 仅列出本次真正新增或明显升级的业务功能/完整需求（0~5 条，大多数提交应留空 []）；零散 bugfix、UI/图标微调、纯子模块指针同步、Merge 提交、纯重构/配置/依赖/文档及 copied_import 一律返回空数组 []；同一功能不要拆成多条；每条含 title、可选 kind（add=新增 | modify=修改/优化 | fix=修复 | refactor=重构）、可选 detail、可选 author（git 提交邮箱）。",
+      "5. summary 用中文，直白说清具体做了什么（直接以「新增/修改/修复/优化…」开头，禁止以「本次改动/本次提交」开头，禁止写「整体结构清晰」「提升体验」等空话废话）；第一句不超过 40 字说清改动内容，如有关键问题补 1~2 句核心风险，无重要问题到此为止。",
+      "6. features 仅列出本次真正新增或明显升级的业务功能/完整需求（0~5 条，大多数提交应留空 []）；零散 bugfix、UI/图标微调、纯子模块指针同步、Merge 提交、纯重构/配置/依赖/文档及 copied_import 一律返回空数组 []；同一功能不要拆成多条；每条含 kind（add=新增 | modify=修改/优化 | fix=修复 | refactor=重构）、title（直白说清做了什么，≤20字，无套话）、可选 detail（只写具体改了哪个模块/逻辑/效果，≤35字，禁废话）、可选 author（git 提交邮箱）。",
       "7. 判断代码来源 change_origin：若为复制/搬运已有项目、首次导入仓库、脚手架/模板生成、第三方代码引入，或批量删除旧目录/拆库移出，填 copied_import（并给简短中文原因 change_origin_reason，features 留空）；若大部分为复制/导入但夹杂少量作者自写/修改文件，填 mixed（并在 authored_files 列出自写/修改的仓库相对路径）；正常新写代码或修复填 new_code。",
     ].join("\n"),
     extensionFactories: [(pi) => {
@@ -775,7 +775,7 @@ async function main() {
         label: "提交审查报告",
         description: "完成分析后调用，提交本次代码审查的结构化报告。只能调用一次。",
         parameters: Type.Object({
-          summary: Type.String({ description: "中文摘要：第一句必须一句话概括本次改动实现了什么功能（供自动工作日报使用），随后概述改动质量与主要问题" }),
+          summary: Type.String({ description: "中文，直接以「新增/修改/修复/优化…」开头（禁用「本次改动/本次提交」），第一句≤40字说清具体做了什么；有关键问题补1~2句核心风险，禁空话废话" }),
           dimensions: Type.Record(Type.String(), Type.Object({
             score: Type.Integer({ minimum: 0, maximum: 100, description: "该维度 0-100 分" }),
             rationale: Type.String({ description: "打分理由" }),
@@ -802,14 +802,14 @@ async function main() {
           risks: Type.Optional(Type.Array(Type.String())),
           // features 是 AI 看代码后判断的「本次真正新增/升级的业务功能」，平台据此按人统计并跨仓去重。
           features: Type.Array(Type.Object({
-            title: Type.String({ description: "功能名：一句话说清新增或明显升级的独立业务功能（中文）；零散 bugfix/UI微调/子模块指针同步/Merge/纯重构/配置/文档不要列入（留空数组 []），同一功能勿拆多条" }),
+            title: Type.String({ description: "直白说清做了什么（中文，≤20字，无套话）；零散 bugfix/UI微调/子模块指针同步/Merge/纯重构/配置/文档不要列入（留空数组 []），同一功能勿拆多条" }),
             kind: Type.Optional(Type.Union([
               Type.Literal("add"),
               Type.Literal("modify"),
               Type.Literal("fix"),
               Type.Literal("refactor"),
             ], { description: "变更类型：add（新增功能）| modify（修改/优化已有功能）| fix（缺陷修复）| refactor（重构/清理）" })),
-            detail: Type.Optional(Type.String({ description: "实现要点/范围一句话补充，可空" })),
+            detail: Type.Optional(Type.String({ description: "只写具体改了哪个模块/逻辑/效果（≤35字，禁废话），可空" })),
             author: Type.Optional(Type.String({ description: "主要实现者的 git 提交邮箱（用 git log/blame 判断）；无法判断留空" })),
           })),
           change_origin: Type.Optional(Type.Union([

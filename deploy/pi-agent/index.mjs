@@ -592,11 +592,55 @@ function diffForReview(src, input) {
   const burst = commitBurstStats(src, base, head);
   const isRootCommit = base === EMPTY_TREE;
   const isPureMerge = !isRootCommit && burst.commitCount === 0;
+  let mergeCommits = [];
+  if (!isRootCommit) {
+    try {
+      mergeCommits = git(src, ["rev-list", "--merges", "--first-parent", `${base}..${head}`])
+        .split("\n").map((s) => s.trim()).filter(Boolean);
+    } catch { mergeCommits = []; }
+  }
+  const hasMergeInRange = mergeCommits.length > 0;
+  const mergeEditEntries = [];
+  for (const msha of mergeCommits) {
+    const ms = mergeResolutionStats(src, msha);
+    if (ms.hasEdits) {
+      mergeEditEntries.push({ sha: msha, author: readCommitAuthor(src, msha), stats: ms });
+    }
+  }
   const mergeEdits = isPureMerge ? mergeResolutionStats(src, head) : null;
   if (isPureMerge && mergeEdits?.hasEdits) {
     filesChanged = mergeEdits.files.length;
     additions = mergeEdits.additions;
     deletions = mergeEdits.deletions;
+  } else if (hasMergeInRange && !isPureMerge) {
+    // 推送区间同时包含当前分支普通提交与合并提交时，仅统计第一父链普通提交与合并提交的 --cc 手改部分，
+    // 避免首尾 `git diff base head` 把被合并分支的历史代码全部算进来。
+    const fileSet = new Set();
+    let addSum = 0;
+    let delSum = 0;
+    try {
+      const ownNumstat = git(src, ["log", "--no-merges", "--first-parent", "--format=", "--numstat", `${base}..${head}`]);
+      for (const line of ownNumstat.split("\n")) {
+        if (!line.trim()) continue;
+        const parts = line.split("\t");
+        if (parts.length < 3) continue;
+        const rawFile = parts.slice(2).join("\t");
+        const normFile = resolveNumstatPath(rawFile);
+        if (normFile) fileSet.add(normFile);
+        addSum += parts[0] === "-" ? 0 : Number(parts[0]) || 0;
+        delSum += parts[1] === "-" ? 0 : Number(parts[1]) || 0;
+      }
+    } catch { /* ignore */ }
+    for (const entry of mergeEditEntries) {
+      addSum += entry.stats.additions;
+      delSum += entry.stats.deletions;
+      for (const f of entry.stats.files) {
+        if (!isIgnoredStatFile(f)) fileSet.add(f);
+      }
+    }
+    filesChanged = fileSet.size;
+    additions = addSum;
+    deletions = delSum;
   }
 
   // 文件数上限：仅用于统计与预算提醒，不再预筛或内联文件清单，由 agent 按需探索。
@@ -612,7 +656,7 @@ function diffForReview(src, input) {
   } catch { commitSubject = ""; }
 
   return {
-    head, base, isRootCommit, isPureMerge, mergeEdits, filesChanged, additions, deletions, commitAuthor, commitSubject,
+    head, base, isRootCommit, isPureMerge, hasMergeInRange, mergeCommits, mergeEditEntries, mergeEdits, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
     commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions, maxCommitChurn: burst.maxCommitChurn,
@@ -881,7 +925,9 @@ async function main() {
       ? (diff.mergeEdits?.hasEdits
           ? `- 合并说明：本次合并提交包含冲突解决/人工修改（${diff.mergeEdits.files.length} 个文件，+${diff.mergeEdits.additions} / -${diff.mergeEdits.deletions}），仅统计合并修改部分，features 请留空 []`
           : `- 合并说明：本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数，features 请留空 []`)
-      : "",
+      : (diff.hasMergeInRange
+          ? `- 合并说明：本次推送同时包含当前分支普通提交（${diff.commitCount} 笔）与分支合并提交（${diff.mergeCommits.map((s) => s.slice(0, 8)).join(", ")}）；仅审查当前分支普通提交与合并解冲突修改，严禁重复审查被合并分支的历史代码，也不要把被合并分支的历史功能写入 features。`
+          : ""),
     diff.commitCount > 0
       ? `- 提交分布：${diff.commitCount} 笔提交${diff.rangeStartAt && diff.headAt ? `（${fmtDate(diff.rangeStartAt)} ~ ${fmtDate(diff.headAt)}）` : ""}，单笔峰值 ${diff.maxCommitFiles} 文件 / 变动 ${diff.maxCommitChurn} 行（+${diff.maxCommitAdditions}）`
       : "",
@@ -892,7 +938,9 @@ async function main() {
     ``,
     diff.isPureMerge && diff.mergeEdits?.hasEdits
       ? `本次为含冲突解决/手工修改的合并提交，请先用 \`git show --cc --format= ${diff.head}\` 仅查看合并时人工修改/解冲突的部分（不要重复审查被合并分支的历史代码），再按需用 \`read\`、\`grep\` 核对上下文。`
-      : `先用 \`git diff --stat ${diff.base} ${diff.head}\` 了解改动范围，再按需用 \`git diff ${diff.base} ${diff.head} -- <path>\`、\`read\`、\`grep\` 逐文件查看（不要一次性跑全仓库 \`git diff\`）。`,
+      : (diff.hasMergeInRange
+          ? `本次推送包含分支合并，严禁执行 \`git diff ${diff.base} ${diff.head}\`（会把被合并分支的历史代码全部拉入）。请先用 \`git log --no-merges --first-parent --stat ${diff.base}..${diff.head}\` 查看当前分支普通提交，用 \`git show <sha>\` 查看具体改动；合并提交（${diff.mergeCommits.map((s) => s.slice(0, 8)).join(", ")}）仅用 \`git show --cc --format= <merge_sha>\` 查看解冲突/手工修改部分，再按需用 \`read\`、\`grep\` 核对上下文。`
+          : `先用 \`git diff --stat ${diff.base} ${diff.head}\` 了解改动范围，再按需用 \`git diff ${diff.base} ${diff.head} -- <path>\`、\`read\`、\`grep\` 逐文件查看（不要一次性跑全仓库 \`git diff\`）。`),
     `完成或接近预算/时间上限时立即调用 submit_report（别忘了填写 features），未查看的部分不要编造并在 summary 中说明。`,
   ].filter(Boolean).join("\n");
 
@@ -1148,6 +1196,19 @@ async function main() {
     process.stderr.write(`[stage] 判定为混合代码（${changeOriginReason || "mixed"}），仅统计 ${allowedSet.size} 个自写文件\n`);
   } else {
     authorStats = authorDiffStats(src, diff.base, diff.head);
+    if (diff.hasMergeInRange && Array.isArray(diff.mergeEditEntries) && diff.mergeEditEntries.length > 0) {
+      for (const entry of diff.mergeEditEntries) {
+        const email = (entry.author?.email || "").trim().toLowerCase();
+        if (!email) continue;
+        if (!authorStats[email]) {
+          authorStats[email] = { additions: 0, deletions: 0, files_changed: 0 };
+        }
+        authorStats[email].additions += entry.stats.additions;
+        authorStats[email].deletions += entry.stats.deletions;
+        authorStats[email].files_changed += entry.stats.files.length;
+      }
+      process.stderr.write(`[stage] 本次推送含 ${diff.mergeEditEntries.length} 笔带手工修改的合并提交，已将 --cc 修改部分计入对应合并人\n`);
+    }
   }
   const features = (diff.isPureMerge || changeOrigin === "copied_import")
     ? []

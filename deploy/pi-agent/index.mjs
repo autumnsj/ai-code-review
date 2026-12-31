@@ -339,7 +339,8 @@ function listParticipants(src, base, head) {
 
 // 按作者汇总 base..head 内沿第一父链的非合并提交增删行与改动文件数。
 // 排除合并提交及第二父分支带入的历史提交、锁文件/构建产物；若传入 allowedFiles（Set），仅统计其中的自写文件。
-function authorDiffStats(src, base, head, allowedFiles = null) {
+// 若传入 mergeEditEntries，将其 --cc 冲突解决/手改部分并入同一作者的 stats Map，避免同一文件被重复计数。
+function authorDiffStats(src, base, head, allowedFiles = null, mergeEditEntries = null) {
   const stats = new Map();
   try {
     const range = base && base !== EMPTY_TREE ? `${base}..${head}` : head;
@@ -369,6 +370,22 @@ function authorDiffStats(src, base, head, allowedFiles = null) {
     }
   } catch {
     /* 忽略 */
+  }
+  if (Array.isArray(mergeEditEntries)) {
+    for (const entry of mergeEditEntries) {
+      const email = (entry.author?.email || "").trim().toLowerCase();
+      if (!email) continue;
+      if (!stats.has(email)) stats.set(email, { additions: 0, deletions: 0, files: new Set() });
+      const s = stats.get(email);
+      s.additions += entry.stats.additions;
+      s.deletions += entry.stats.deletions;
+      for (const f of entry.stats.files) {
+        if (isIgnoredStatFile(f)) continue;
+        const normFile = resolveNumstatPath(f);
+        if (allowedFiles && !allowedFiles.has(normFile)) continue;
+        if (normFile) s.files.add(normFile);
+      }
+    }
   }
   const out = {};
   for (const [email, s] of stats.entries()) {
@@ -1195,19 +1212,12 @@ async function main() {
     authorStats = allowedSet.size > 0 ? authorDiffStats(src, diff.base, diff.head, allowedSet) : {};
     process.stderr.write(`[stage] 判定为混合代码（${changeOriginReason || "mixed"}），仅统计 ${allowedSet.size} 个自写文件\n`);
   } else {
-    authorStats = authorDiffStats(src, diff.base, diff.head);
-    if (diff.hasMergeInRange && Array.isArray(diff.mergeEditEntries) && diff.mergeEditEntries.length > 0) {
-      for (const entry of diff.mergeEditEntries) {
-        const email = (entry.author?.email || "").trim().toLowerCase();
-        if (!email) continue;
-        if (!authorStats[email]) {
-          authorStats[email] = { additions: 0, deletions: 0, files_changed: 0 };
-        }
-        authorStats[email].additions += entry.stats.additions;
-        authorStats[email].deletions += entry.stats.deletions;
-        authorStats[email].files_changed += entry.stats.files.length;
-      }
-      process.stderr.write(`[stage] 本次推送含 ${diff.mergeEditEntries.length} 笔带手工修改的合并提交，已将 --cc 修改部分计入对应合并人\n`);
+    const mergeEntries = diff.hasMergeInRange && Array.isArray(diff.mergeEditEntries) && diff.mergeEditEntries.length > 0
+      ? diff.mergeEditEntries
+      : null;
+    authorStats = authorDiffStats(src, diff.base, diff.head, null, mergeEntries);
+    if (mergeEntries) {
+      process.stderr.write(`[stage] 本次推送含 ${mergeEntries.length} 笔带手工修改的合并提交，已将 --cc 修改部分计入对应合并人\n`);
     }
   }
   const features = (diff.isPureMerge || changeOrigin === "copied_import")
@@ -1247,6 +1257,8 @@ async function main() {
       // 代码来源判定：new_code | copied_import | mixed
       change_origin: changeOrigin,
       change_origin_reason: changeOriginReason,
+      // 本次审查区间是否包含合并提交（含纯合并与混合推送）。
+      is_merge: Boolean(diff.isPureMerge || diff.hasMergeInRange),
     },
     tokens_used: sessionTokens || submitted.tokens_used || 0,
     // 适配层不再内联/截断 diff，agent 可自行查看完整提交区间，故恒为 false。

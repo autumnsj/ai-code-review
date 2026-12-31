@@ -113,6 +113,8 @@ func BuildMarkdown(r *domain.Review, findings []*domain.Finding, reportURL, memb
 	status := "✅ 审查完成"
 	if r.Status == "failed" {
 		status = "❌ 审查失败"
+	} else if r.Status == "succeeded" && r.IsMerge() {
+		status = "✅ 审查完成（合并提交）"
 	}
 	score := fmt.Sprintf("%d", r.ScoreTotal)
 	md := fmt.Sprintf("## %s\n", status)
@@ -169,7 +171,11 @@ func BuildMarkdown(r *domain.Review, findings []*domain.Finding, reportURL, memb
 // BuildAuthorMarkdown 生成按作者拆分的审查通知 markdown（每位参与者一条）。
 // memberName 为成员备注的真实姓名（可为空）。
 func BuildAuthorMarkdown(r *domain.Review, ar *domain.ReviewAuthorReport, findings []*domain.Finding, reportURL, memberName string) string {
-	md := "## ✅ 代码审查报告\n"
+	heading := "## ✅ 代码审查报告\n"
+	if r.IsMerge() {
+		heading = "## ✅ 代码审查报告（合并提交）\n"
+	}
+	md := heading
 	md += fmt.Sprintf("**仓库**：[%s](%s)\n", r.RepoName, reportURL)
 	if r.PRTitle != "" {
 		md += fmt.Sprintf("**PR**：%s\n", r.PRTitle)

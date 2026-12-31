@@ -382,3 +382,37 @@ func TestTruncateWeComMarkdown_EnforcesByteLimitAndPreservesFooter(t *testing.T)
 		t.Fatalf("expected footer %q preserved at end, got:\n%s", footer, got)
 	}
 }
+
+func TestMergeCommitHeadingLabel(t *testing.T) {
+	rMerge := &domain.Review{
+		RepoName:   "develop/shipro",
+		CommitSHA:  "501f0e2082ca1c84",
+		Status:     "succeeded",
+		ScoreTotal: 72,
+		Stats:      `{"is_merge":true}`,
+	}
+	ar := &domain.ReviewAuthorReport{
+		Author:     "sun2000way@163.com",
+		ScoreTotal: 72,
+	}
+	if got := BuildMarkdown(rMerge, nil, "https://aicr.example/reports/1", ""); !strings.Contains(got, "## ✅ 审查完成（合并提交）") {
+		t.Fatalf("expected merge label in BuildMarkdown, got:\n%s", got)
+	}
+	if got := BuildAuthorMarkdown(rMerge, ar, nil, "https://aicr.example/author-reports/1", ""); !strings.Contains(got, "## ✅ 代码审查报告（合并提交）") {
+		t.Fatalf("expected merge label in BuildAuthorMarkdown, got:\n%s", got)
+	}
+
+	rNormal := &domain.Review{
+		RepoName:   "develop/shipro",
+		CommitSHA:  "abcdef1234567890",
+		Status:     "succeeded",
+		ScoreTotal: 80,
+		Stats:      `{"is_merge":false}`,
+	}
+	if got := BuildMarkdown(rNormal, nil, "https://aicr.example/reports/2", ""); strings.Contains(got, "合并提交") {
+		t.Fatalf("did not expect merge label for normal commit in BuildMarkdown, got:\n%s", got)
+	}
+	if got := BuildAuthorMarkdown(rNormal, ar, nil, "https://aicr.example/author-reports/2", ""); strings.Contains(got, "合并提交") {
+		t.Fatalf("did not expect merge label for normal commit in BuildAuthorMarkdown, got:\n%s", got)
+	}
+}

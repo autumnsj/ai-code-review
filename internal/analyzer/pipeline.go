@@ -156,6 +156,8 @@ type ReportStats struct {
 	// 代码来源判定：new_code（正常新写）| copied_import（复制/导入项目，不计入作者行数）| mixed（仅统计自写文件）。
 	ChangeOrigin       string `json:"change_origin,omitempty"`
 	ChangeOriginReason string `json:"change_origin_reason,omitempty"`
+	// 本次审查区间是否包含合并提交（含纯合并与混合推送）。
+	IsMerge bool `json:"is_merge,omitempty"`
 }
 
 // Notifier 审查完成后推送通知。成功时按作者逐条发送（NotifyAuthorReview），

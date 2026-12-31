@@ -143,6 +143,20 @@ func (r *Review) Features() []ReviewFeature {
 	return st.Features
 }
 
+// IsMerge 判断本次审查区间是否包含合并提交（存放在 reviews.stats.is_merge）。
+func (r *Review) IsMerge() bool {
+	if strings.TrimSpace(r.Stats) == "" {
+		return false
+	}
+	var st struct {
+		IsMerge bool `json:"is_merge"`
+	}
+	if err := json.Unmarshal([]byte(r.Stats), &st); err != nil {
+		return false
+	}
+	return st.IsMerge
+}
+
 // ReviewAuthorReport 是一次审查中按作者（git blame 归属）拆分出的个人报告。
 // 一次 base..head 审查可能涉及多位作者，每位作者一条独立记录，拥有自己的
 // public_token、评分与问题计数，通知与公开报告均以作者为单位。

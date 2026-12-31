@@ -157,6 +157,20 @@ func (r *Review) IsMerge() bool {
 	return st.IsMerge
 }
 
+// MergedFeatures 返回本次合并提交带入的功能标题（仅作展示，不计入完成功能数）。
+func (r *Review) MergedFeatures() []string {
+	if strings.TrimSpace(r.Stats) == "" {
+		return nil
+	}
+	var st struct {
+		MergedFeatures []string `json:"merged_features"`
+	}
+	if err := json.Unmarshal([]byte(r.Stats), &st); err != nil {
+		return nil
+	}
+	return st.MergedFeatures
+}
+
 // ReviewAuthorReport 是一次审查中按作者（git blame 归属）拆分出的个人报告。
 // 一次 base..head 审查可能涉及多位作者，每位作者一条独立记录，拥有自己的
 // public_token、评分与问题计数，通知与公开报告均以作者为单位。

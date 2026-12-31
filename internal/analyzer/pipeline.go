@@ -87,6 +87,9 @@ type PiAgentReport struct {
 	// Skipped 为 true 表示 pi-agent 判定无需重复审查（如被合并分支已审过的纯合并提交）。
 	Skipped    bool   `json:"skipped,omitempty"`
 	SkipReason string `json:"skip_reason,omitempty"`
+	// 合并提交带入的被合并分支提交 SHA 与兜底标题（用于复用已审 features 展示，不计入完成功能数）。
+	MergedCommits  []string `json:"merged_commits,omitempty"`
+	MergedSubjects []string `json:"merged_subjects,omitempty"`
 }
 
 // CommitAuthor git commit 元数据中的作者。
@@ -158,6 +161,8 @@ type ReportStats struct {
 	ChangeOriginReason string `json:"change_origin_reason,omitempty"`
 	// 本次审查区间是否包含合并提交（含纯合并与混合推送）。
 	IsMerge bool `json:"is_merge,omitempty"`
+	// 被合并分支带入的功能标题（仅作展示，不计入完成功能数/日报功能清单）。
+	MergedFeatures []string `json:"merged_features,omitempty"`
 }
 
 // Notifier 审查完成后推送通知。成功时按作者逐条发送（NotifyAuthorReview），
@@ -261,7 +266,7 @@ func (p *Pipeline) HandleJob(ctx context.Context, job *domain.Job) error {
 		return nil
 	}
 
-	if err := p.persist(ctx, reviewID, specs, report); err != nil {
+	if err := p.persist(ctx, reviewID, payload.RepoID, specs, report); err != nil {
 		logLine("[review] 结果落库失败：" + err.Error())
 		return fmt.Errorf("persist report: %w", err)
 	}
@@ -368,7 +373,47 @@ func (p *Pipeline) notifyFailure(ctx context.Context, reviewID int64) {
 	p.notifier.NotifyReview(ctx, rv, nil)
 }
 
-func (p *Pipeline) persist(ctx context.Context, reviewID int64, specs []domain.DimensionSpec, r *PiAgentReport) error {
+func (p *Pipeline) persist(ctx context.Context, reviewID, repoID int64, specs []domain.DimensionSpec, r *PiAgentReport) error {
+	if r.Stats.IsMerge && (len(r.MergedCommits) > 0 || len(r.MergedSubjects) > 0) {
+		seen := map[string]struct{}{}
+		merged := make([]string, 0, 5)
+		addTitle := func(raw string) {
+			t := strings.TrimSpace(raw)
+			if t == "" || len(merged) >= 5 {
+				return
+			}
+			if _, ok := seen[t]; ok {
+				return
+			}
+			seen[t] = struct{}{}
+			merged = append(merged, t)
+		}
+		if statsList, err := p.store.ListReviewStatsByCommitSHAs(ctx, repoID, r.MergedCommits); err != nil {
+			p.log.Warn("persist: load merged review stats", zap.Error(err))
+		} else {
+			for _, stJSON := range statsList {
+				var st struct {
+					Features []ReportFeature `json:"features"`
+				}
+				if json.Unmarshal([]byte(stJSON), &st) != nil {
+					continue
+				}
+				for _, f := range st.Features {
+					addTitle(f.Title)
+				}
+				if len(merged) >= 5 {
+					break
+				}
+			}
+		}
+		if len(merged) == 0 {
+			for _, sub := range r.MergedSubjects {
+				addTitle(sub)
+			}
+		}
+		r.Stats.MergedFeatures = merged
+	}
+
 	total := Score(r.Dimensions, specs, r.Findings)
 	// stats JSON 内嵌 AI 判断的功能清单，供工作日报/功能数统计读取（reviews.stats 原样落库）。
 	statsJSON, _ := json.Marshal(struct {

@@ -389,17 +389,23 @@ func TestMergeCommitHeadingLabel(t *testing.T) {
 		CommitSHA:  "501f0e2082ca1c84",
 		Status:     "succeeded",
 		ScoreTotal: 72,
-		Stats:      `{"is_merge":true}`,
+		Stats:      `{"is_merge":true,"merged_features":["功能1","功能2","功能3","功能4"]}`,
 	}
 	ar := &domain.ReviewAuthorReport{
 		Author:     "sun2000way@163.com",
 		ScoreTotal: 72,
 	}
-	if got := BuildMarkdown(rMerge, nil, "https://aicr.example/reports/1", ""); !strings.Contains(got, "## ✅ 审查完成（合并提交）") {
-		t.Fatalf("expected merge label in BuildMarkdown, got:\n%s", got)
+	if len(rMerge.Features()) != 0 {
+		t.Fatalf("expected merged_features not to be counted in Features(), got %v", rMerge.Features())
 	}
-	if got := BuildAuthorMarkdown(rMerge, ar, nil, "https://aicr.example/author-reports/1", ""); !strings.Contains(got, "## ✅ 代码审查报告（合并提交）") {
-		t.Fatalf("expected merge label in BuildAuthorMarkdown, got:\n%s", got)
+	wantMerged := "**合入功能**：功能1；功能2；功能3 等 4 项（不计入本次功能数）"
+	gotMain := BuildMarkdown(rMerge, nil, "https://aicr.example/reports/1", "")
+	if !strings.Contains(gotMain, "## ✅ 审查完成（合并提交）") || !strings.Contains(gotMain, wantMerged) {
+		t.Fatalf("expected merge label and merged features in BuildMarkdown, got:\n%s", gotMain)
+	}
+	gotAuthor := BuildAuthorMarkdown(rMerge, ar, nil, "https://aicr.example/author-reports/1", "")
+	if !strings.Contains(gotAuthor, "## ✅ 代码审查报告（合并提交）") || !strings.Contains(gotAuthor, wantMerged) {
+		t.Fatalf("expected merge label and merged features in BuildAuthorMarkdown, got:\n%s", gotAuthor)
 	}
 
 	rNormal := &domain.Review{

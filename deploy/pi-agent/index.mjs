@@ -473,6 +473,42 @@ function mergeResolutionStats(src, head) {
   };
 }
 
+// 收集被合并分支独有的提交 SHA（用于复用已审查的 features）与兜底提交标题，最多分别保留 100 / 5 条。
+function collectMergedBranchInfo(src, mergeCommits) {
+  const commitSet = new Set();
+  const subjectSet = new Set();
+  for (const msha of mergeCommits) {
+    if (commitSet.size >= 100 && subjectSet.size >= 5) break;
+    let parents = [];
+    try {
+      parents = git(src, ["rev-list", "--parents", "-n", "1", msha]).split(/\s+/).filter(Boolean);
+    } catch { continue; }
+    if (parents.length < 3) continue;
+    const p1 = parents[1];
+    for (const p2 of parents.slice(2)) {
+      if (commitSet.size < 100) {
+        try {
+          const shas = git(src, ["rev-list", "-n", "100", `${p1}..${p2}`]).split("\n").map((s) => s.trim()).filter(Boolean);
+          for (const sha of shas) {
+            if (commitSet.size >= 100) break;
+            commitSet.add(sha);
+          }
+        } catch { /* ignore */ }
+      }
+      if (subjectSet.size < 5) {
+        try {
+          const subs = git(src, ["log", "--no-merges", "--format=%s", "-n", "5", `${p1}..${p2}`]).split("\n").map((s) => s.trim()).filter(Boolean);
+          for (const sub of subs) {
+            if (subjectSet.size >= 5) break;
+            subjectSet.add(sub);
+          }
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  return { commits: [...commitSet], subjects: [...subjectSet] };
+}
+
 // 统计区间内提交数与单笔提交峰值（文件数/新增行/变动行），辅助判断是否为一次性批量导入或批量清理。
 function commitBurstStats(src, base, head) {
   let commitCount = 0;
@@ -672,8 +708,12 @@ function diffForReview(src, input) {
     commitSubject = git(src, ["log", "-1", "--format=%s", head]).trim();
   } catch { commitSubject = ""; }
 
+  const mergedBranch = hasMergeInRange ? collectMergedBranchInfo(src, mergeCommits) : { commits: [], subjects: [] };
+
   return {
-    head, base, isRootCommit, isPureMerge, hasMergeInRange, mergeCommits, mergeEditEntries, mergeEdits, filesChanged, additions, deletions, commitAuthor, commitSubject,
+    head, base, isRootCommit, isPureMerge, hasMergeInRange, mergeCommits, mergeEditEntries, mergeEdits,
+    mergedCommits: mergedBranch.commits, mergedSubjects: mergedBranch.subjects,
+    filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
     commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions, maxCommitChurn: burst.maxCommitChurn,
@@ -1271,6 +1311,9 @@ async function main() {
     // 多作者拆分所需：区间参与者 + 每条 finding 的 blame 作者 + 各作者增删统计。
     participants,
     author_stats: authorStats,
+    // 合并提交带入的被合并分支提交 SHA 与兜底标题（供 Go 侧复用已审 features 展示，不计入完成功能）。
+    merged_commits: diff.mergedCommits || [],
+    merged_subjects: diff.mergedSubjects || [],
   };
   writeFileSync(opts.output, JSON.stringify(report, null, 2), { mode: 0o600 });
 

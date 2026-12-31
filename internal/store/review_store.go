@@ -300,3 +300,51 @@ func (s *Store) ListReviewedCommitSHAs(ctx context.Context, repoID int64, limit 
 	}
 	return out, rows.Err()
 }
+
+// ListReviewStatsByCommitSHAs 批量查询指定仓库已完成审查的 stats JSON（最多 100 个 commit）。
+func (s *Store) ListReviewStatsByCommitSHAs(ctx context.Context, repoID int64, shas []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(shas))
+	uniq := make([]string, 0, len(shas))
+	for _, raw := range shas {
+		sha := strings.TrimSpace(raw)
+		if sha == "" {
+			continue
+		}
+		if _, ok := seen[sha]; ok {
+			continue
+		}
+		seen[sha] = struct{}{}
+		uniq = append(uniq, sha)
+		if len(uniq) >= 100 {
+			break
+		}
+	}
+	if len(uniq) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(uniq))
+	args := make([]any, 0, len(uniq)+1)
+	args = append(args, repoID)
+	for i, sha := range uniq {
+		placeholders[i] = "?"
+		args = append(args, sha)
+	}
+	q := `SELECT stats FROM reviews WHERE repo_id = ? AND status = 'succeeded' AND commit_sha IN (` +
+		strings.Join(placeholders, ",") + `) ORDER BY id DESC`
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var st string
+		if err := rows.Scan(&st); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(st) != "" {
+			out = append(out, st)
+		}
+	}
+	return out, rows.Err()
+}

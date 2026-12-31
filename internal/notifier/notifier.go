@@ -149,10 +149,18 @@ func BuildMarkdown(r *domain.Review, findings []*domain.Finding, reportURL, memb
 			md += fmt.Sprintf("> 架构 %d ｜ 质量 %d ｜ 安全 %d ｜ 可维护 %d\n",
 				r.ScoreArch, r.ScoreQuality, r.ScoreSecurity, r.ScoreMaint)
 		}
+		merged := formatMergedFeatures(r.MergedFeatures(), 3)
+		if merged != "" {
+			md += fmt.Sprintf("\n**合入功能**：%s（不计入本次功能数）\n", merged)
+		}
+		sep := "\n"
+		if merged != "" {
+			sep = ""
+		}
 		if feats := authorFeatureTitles(r, "", 3); len(feats) > 0 {
-			md += fmt.Sprintf("\n**本次改动**：%s\n", strings.Join(feats, "；"))
+			md += fmt.Sprintf("%s**本次改动**：%s\n", sep, strings.Join(feats, "；"))
 		} else if brief := briefSummary(r.Summary, r.FeatureTitle(), 120); brief != "" {
-			md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
+			md += fmt.Sprintf("%s**本次改动**：%s\n", sep, brief)
 		}
 		// 列出最高严重度的问题（最多 5 条）
 		if top := topFindings(findings, 5); len(top) > 0 {
@@ -211,10 +219,18 @@ func BuildAuthorMarkdown(r *domain.Review, ar *domain.ReviewAuthorReport, findin
 	if strings.TrimSpace(summary) == "" {
 		summary = r.Summary
 	}
+	merged := formatMergedFeatures(r.MergedFeatures(), 3)
+	if merged != "" {
+		md += fmt.Sprintf("\n**合入功能**：%s（不计入本次功能数）\n", merged)
+	}
+	sep := "\n"
+	if merged != "" {
+		sep = ""
+	}
 	if feats := authorFeatureTitles(r, ar.Author, 3); len(feats) > 0 {
-		md += fmt.Sprintf("\n**本次改动**：%s\n", strings.Join(feats, "；"))
+		md += fmt.Sprintf("%s**本次改动**：%s\n", sep, strings.Join(feats, "；"))
 	} else if brief := briefSummary(summary, r.FeatureTitle(), 100); brief != "" {
-		md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
+		md += fmt.Sprintf("%s**本次改动**：%s\n", sep, brief)
 	}
 	if top := topFindings(findings, 5); len(top) > 0 {
 		md += "\n**需要你关注的问题**：\n"
@@ -273,6 +289,32 @@ func featureKindLabel(kind string) string {
 	default:
 		return ""
 	}
+}
+
+func formatMergedFeatures(items []string, maxShow int) string {
+	if len(items) == 0 || maxShow <= 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, len(items))
+	uniq := make([]string, 0, len(items))
+	for _, raw := range items {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		uniq = append(uniq, t)
+	}
+	if len(uniq) == 0 {
+		return ""
+	}
+	if len(uniq) > maxShow {
+		return fmt.Sprintf("%s 等 %d 项", strings.Join(uniq[:maxShow], "；"), len(uniq))
+	}
+	return strings.Join(uniq, "；")
 }
 
 // authorFeatureTitles 提取本次审查中归属指定作者的功能标题（author 为空时不过滤作者），

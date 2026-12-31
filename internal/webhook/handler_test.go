@@ -86,3 +86,73 @@ func TestHandle_NonDefaultBranchAllowedAndTagIgnored(t *testing.T) {
 		t.Fatalf("expected tag push ignored, got %+v", enq.payloads)
 	}
 }
+
+func TestHandle_DuplicateCommitAcrossBranchesIgnored(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := store.Open(store.DriverSQLite, ":memory:", zap.NewNop().Sugar())
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+	st := store.New(db, store.DriverSQLite)
+
+	repo, err := st.CreateRepo(context.Background(), store.CreateRepoInput{
+		Provider:      domain.ProviderGitea,
+		Name:          "develop/merge-demo",
+		CloneURL:      "https://git.example.com/develop/merge-demo.git",
+		DefaultBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+
+	enq := &spyEnqueuer{}
+	h := NewHandler(st, zap.NewNop(), enq)
+	r := gin.New()
+	h.Register(r)
+
+	send := func(ref, after string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{
+			"ref":    ref,
+			"before": "0000000000000000000000000000000000000000",
+			"after":  after,
+			"repository": map[string]any{
+				"clone_url":      repo.CloneURL,
+				"full_name":      repo.Name,
+				"default_branch": "main",
+			},
+			"pusher": map[string]any{"login": "alice"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/hooks/"+repo.HookToken, bytes.NewReader(body))
+		req.Header.Set("X-Gitea-Event", "push")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	wDev := send("refs/heads/dev", sha)
+	if wDev.Code != http.StatusOK {
+		t.Fatalf("expected 200 for dev push, got %d: %s", wDev.Code, wDev.Body.String())
+	}
+	if len(enq.payloads) != 1 {
+		t.Fatalf("expected 1 enqueued payload, got %d", len(enq.payloads))
+	}
+
+	// Fast-Forward 合并到 main（相同 commit_sha）应被跳过，不再重复创建审查或入队。
+	wMain := send("refs/heads/main", sha)
+	if wMain.Code != http.StatusOK {
+		t.Fatalf("expected 200 for main push, got %d: %s", wMain.Code, wMain.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(wMain.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp["ignored"] != "duplicate_commit" {
+		t.Fatalf("expected ignored=duplicate_commit, got %+v", resp)
+	}
+	if len(enq.payloads) != 1 {
+		t.Fatalf("expected duplicate commit not enqueued, got %d payloads", len(enq.payloads))
+	}
+}

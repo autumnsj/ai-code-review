@@ -44,6 +44,9 @@ type PiAgentInput struct {
 	PR            *PRInfo         `json:"pr,omitempty"`
 	Config        *ReviewConfig   `json:"config,omitempty"`
 	LLM           *domain.LLMConfig `json:"llm,omitempty"`
+	// ReviewedCommits 是该仓库最近已审/在审的 commit_sha 列表，
+	// 供 pi-agent 跳过「被合并分支已审查」的纯合并提交。
+	ReviewedCommits []string `json:"reviewed_commits,omitempty"`
 }
 
 type PRInfo struct {
@@ -81,6 +84,9 @@ type PiAgentReport struct {
 	AuthorStats map[string]AuthorDiffStat `json:"author_stats,omitempty"`
 	// Features 是 AI 看代码后判断的「本次实际完成的功能/工作项」，平台据此按人统计功能数。
 	Features []ReportFeature `json:"features,omitempty"`
+	// Skipped 为 true 表示 pi-agent 判定无需重复审查（如被合并分支已审过的纯合并提交）。
+	Skipped    bool   `json:"skipped,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // CommitAuthor git commit 元数据中的作者。
@@ -225,6 +231,33 @@ func (p *Pipeline) HandleJob(ctx context.Context, job *domain.Job) error {
 		return runErr
 	}
 
+	if report.Skipped {
+		reason := strings.TrimSpace(report.SkipReason)
+		if reason == "" {
+			reason = strings.TrimSpace(report.Summary)
+		}
+		if reason == "" {
+			reason = "纯合并提交，跳过重复审查"
+		}
+		statsJSON, _ := json.Marshal(report.Stats)
+		author := strings.ToLower(strings.TrimSpace(report.CommitAuthor.Email))
+		if err := p.store.FinishReview(ctx, reviewID, store.FinishReviewParams{
+			Status:          "skipped",
+			Author:          author,
+			Summary:         reason,
+			ScoreDimensions: "{}",
+			Stats:           string(statsJSON),
+			Additions:       0,
+			Deletions:       0,
+			FilesChanged:    0,
+		}); err != nil {
+			logLine("[review] 更新跳过状态失败：" + err.Error())
+			return fmt.Errorf("finish skipped review: %w", err)
+		}
+		logLine("[review] 已跳过重复合并审查：" + reason)
+		return nil
+	}
+
 	if err := p.persist(ctx, reviewID, specs, report); err != nil {
 		logLine("[review] 结果落库失败：" + err.Error())
 		return fmt.Errorf("persist report: %w", err)
@@ -296,6 +329,11 @@ func (p *Pipeline) run(ctx context.Context, payload domain.ReviewPayload) (*PiAg
 		in.PR = &PRInfo{
 			Number: payload.PRNumber, Title: payload.PRTitle, URL: payload.PRURL, Author: payload.Author,
 		}
+	}
+	if shas, err := p.store.ListReviewedCommitSHAs(ctx, repo.ID, 500); err != nil {
+		p.log.Warn("load reviewed commits", zap.Error(err), zap.Int64("repo_id", repo.ID))
+	} else {
+		in.ReviewedCommits = shas
 	}
 	report, err := p.agent.Run(ctx, in)
 	return report, specs, err

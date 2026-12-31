@@ -118,6 +118,15 @@ func (h *Handler) handle(c *gin.Context) {
 	}
 
 	// 所有分支的 push 事件都会触发审查；PR/MR 事件同样审查目标分支改动。
+	// 跨分支去重：若同一仓库该 commit_sha 已在任意分支排队/审查/完成（典型为 Fast-Forward 合并），直接跳过。
+	if event.CommitSHA != "" {
+		if exists, err := h.store.HasReviewedCommit(c.Request.Context(), repo.ID, event.CommitSHA); err != nil {
+			h.log.Warn("check duplicate commit", zap.Error(err), zap.Int64("repo_id", repo.ID), zap.String("sha", event.CommitSHA))
+		} else if exists {
+			c.JSON(http.StatusOK, gin.H{"ok": true, "ignored": "duplicate_commit"})
+			return
+		}
+	}
 
 	// 创建审查记录
 	publicToken, err := newPublicToken()

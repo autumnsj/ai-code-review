@@ -199,9 +199,9 @@ func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, err
 	}
 	names := authorNamer{st: s.st}
 
-	data := &reportData{hasAny: len(authorReports) > 0 || len(rvs) > 0}
+	data := &reportData{}
 	for _, r := range rvs {
-		if r.Status != "succeeded" {
+		if r.Status == "failed" {
 			data.failed = append(data.failed, notifier.ReportReview{
 				Repo:   r.RepoName,
 				Title:  r.FeatureTitle(),
@@ -213,6 +213,7 @@ func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, err
 			})
 		}
 	}
+	data.hasAny = len(authorReports) > 0 || len(data.failed) > 0
 
 	type projectAcc struct {
 		repo         string

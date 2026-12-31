@@ -377,6 +377,85 @@ function authorDiffStats(src, base, head, allowedFiles = null) {
   return out;
 }
 
+// 解析合并提交的组合差异（git show --cc）：仅提取合并时解冲突或手工修改的行与文件，
+// 干净合并（无冲突、无手工改动）时输出为空，hasEdits 为 false。
+function mergeResolutionStats(src, head) {
+  const empty = { hasEdits: false, additions: 0, deletions: 0, files: [] };
+  let parentCount = 0;
+  try {
+    const parts = git(src, ["rev-list", "--parents", "-n", "1", head]).split(/\s+/).filter(Boolean);
+    parentCount = Math.max(0, parts.length - 1);
+  } catch {
+    return empty;
+  }
+  if (parentCount < 2) return empty;
+
+  let out = "";
+  try {
+    out = git(src, ["show", "--cc", "--format=", head]);
+  } catch {
+    return empty;
+  }
+  if (!out || !out.trim()) return empty;
+
+  let curFile = "";
+  let inHunk = false;
+  let additions = 0;
+  let deletions = 0;
+  const files = new Set();
+
+  for (const line of out.split("\n")) {
+    const diffMatch = line.match(/^diff --(?:cc|combined) (.+)$/);
+    if (diffMatch) {
+      let rawPath = diffMatch[1].trim();
+      if (rawPath.startsWith("\"") && rawPath.endsWith("\"") && rawPath.length >= 2) {
+        rawPath = rawPath.slice(1, -1);
+      }
+      curFile = normalizeRepoPath(rawPath);
+      inHunk = false;
+      continue;
+    }
+    if (/^@{2,}\s/.test(line)) {
+      inHunk = true;
+      continue;
+    }
+    if (
+      line.startsWith("index ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("old mode") ||
+      line.startsWith("new mode") ||
+      line.startsWith("deleted file") ||
+      line.startsWith("new file")
+    ) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("Binary files ")) {
+      if (curFile && !isIgnoredStatFile(curFile)) files.add(curFile);
+      continue;
+    }
+    if (inHunk && curFile && !isIgnoredStatFile(curFile)) {
+      if (line.startsWith("\\")) continue;
+      const prefix = line.slice(0, parentCount);
+      if (prefix.includes("+")) {
+        additions++;
+        files.add(curFile);
+      } else if (prefix.includes("-")) {
+        deletions++;
+        files.add(curFile);
+      }
+    }
+  }
+
+  return {
+    hasEdits: files.size > 0 || additions > 0 || deletions > 0,
+    additions,
+    deletions,
+    files: [...files],
+  };
+}
+
 // 统计区间内提交数与单笔提交峰值（文件数/新增行/变动行），辅助判断是否为一次性批量导入或批量清理。
 function commitBurstStats(src, base, head) {
   let commitCount = 0;
@@ -510,6 +589,16 @@ function diffForReview(src, input) {
     deletions += d === "-" ? 0 : Number(d) || 0;
   }
 
+  const burst = commitBurstStats(src, base, head);
+  const isRootCommit = base === EMPTY_TREE;
+  const isPureMerge = !isRootCommit && burst.commitCount === 0;
+  const mergeEdits = isPureMerge ? mergeResolutionStats(src, head) : null;
+  if (isPureMerge && mergeEdits?.hasEdits) {
+    filesChanged = mergeEdits.files.length;
+    additions = mergeEdits.additions;
+    deletions = mergeEdits.deletions;
+  }
+
   // 文件数上限：仅用于统计与预算提醒，不再预筛或内联文件清单，由 agent 按需探索。
   const maxFiles = limits.maxFiles;
   const filesLimited = maxFiles > 0 && filesChanged > maxFiles;
@@ -522,12 +611,8 @@ function diffForReview(src, input) {
     commitSubject = git(src, ["log", "-1", "--format=%s", head]).trim();
   } catch { commitSubject = ""; }
 
-  const burst = commitBurstStats(src, base, head);
-  const isRootCommit = base === EMPTY_TREE;
-  const isPureMerge = !isRootCommit && burst.commitCount === 0;
-
   return {
-    head, base, isRootCommit, isPureMerge, filesChanged, additions, deletions, commitAuthor, commitSubject,
+    head, base, isRootCommit, isPureMerge, mergeEdits, filesChanged, additions, deletions, commitAuthor, commitSubject,
     windowDays, narrowed, rangeStart, rangeStartAt: baseTime, headAt: headTime,
     maxFiles, filesLimited, omittedFiles, reviewFileCount,
     commitCount: burst.commitCount, maxCommitFiles: burst.maxCommitFiles, maxCommitAdditions: burst.maxCommitAdditions, maxCommitChurn: burst.maxCommitChurn,
@@ -572,10 +657,51 @@ async function main() {
   const t0 = Date.now();
   process.stderr.write(`[stage] 准备仓库（clone/fetch 到目标提交）…\n`);
   const src = prepareRepo(workdir, input);
-  // 准备 codegraph 索引（失败不阻断，降级为 grep/read）；让 agent 精确定位符号与调用关系，减少盲目检索。
-  const codegraphReady = prepareCodeGraph(workdir, src);
   process.stderr.write(`[stage] 计算 diff 并读取提交作者…\n`);
   const diff = diffForReview(src, input);
+
+  // 若为纯合并提交（无额外非合并提交）且所有被合并父提交（第二父及以后）均已审查过，
+  // 直接跳过 codegraph 与大模型审查，避免重复消耗 token 或重复计入统计。
+  if (diff.isPureMerge && !diff.mergeEdits?.hasEdits && Array.isArray(input.reviewed_commits) && input.reviewed_commits.length > 0) {
+    const reviewedSet = new Set(
+      input.reviewed_commits.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)
+    );
+    const parents = git(src, ["rev-list", "--parents", "-n", "1", diff.head]).split(/\s+/).filter(Boolean);
+    const mergedParents = parents.slice(2);
+    if (mergedParents.length > 0 && mergedParents.every((p) => reviewedSet.has(p.toLowerCase()))) {
+      const shortList = mergedParents.map((p) => p.slice(0, 8)).join(", ");
+      const skipReason = `纯合并提交（被合并分支提交 ${shortList} 已审查），跳过重复审查`;
+      process.stderr.write(`[stage] ${skipReason}\n`);
+      const skippedReport = {
+        skipped: true,
+        skip_reason: skipReason,
+        summary: skipReason,
+        dimensions: {},
+        findings: [],
+        features: [],
+        stats: {
+          files_changed: 0,
+          additions: 0,
+          deletions: 0,
+          commit_subject: diff.commitSubject || "",
+          change_origin: "copied_import",
+        },
+        tokens_used: 0,
+        truncated: false,
+        commit_author: {
+          name: diff.commitAuthor.name || "",
+          email: diff.commitAuthor.email || "",
+        },
+        participants: [],
+        author_stats: {},
+      };
+      writeFileSync(opts.output, JSON.stringify(skippedReport, null, 2), { mode: 0o600 });
+      return;
+    }
+  }
+
+  // 准备 codegraph 索引（失败不阻断，降级为 grep/read）；让 agent 精确定位符号与调用关系，减少盲目检索。
+  const codegraphReady = prepareCodeGraph(workdir, src);
   // 审查工作量上限：只对比 base..head 这一个提交区间，但实际交给 AI 的文件数已按
   // 「最近改动」抽样（diff.filesLimited）。预算基于抽样后的文件数，避免 AI 无限看下去。
   // 文件数：最少 5 个，最多 15 个，随清单内文件数小幅增长（取 log 缩放，避免线性膨胀）。
@@ -746,7 +872,9 @@ async function main() {
     `## 范围与预算`,
     `- 改动规模：${diff.filesChanged} 个文件，+${diff.additions} / -${diff.deletions}${diff.filesLimited ? `（文件较多，请优先审查核心源码文件，跳过锁文件/生成文件/二进制文件）` : ""}`,
     diff.isPureMerge
-      ? `- 合并说明：本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数，features 请留空 []`
+      ? (diff.mergeEdits?.hasEdits
+          ? `- 合并说明：本次合并提交包含冲突解决/人工修改（${diff.mergeEdits.files.length} 个文件，+${diff.mergeEdits.additions} / -${diff.mergeEdits.deletions}），仅统计合并修改部分，features 请留空 []`
+          : `- 合并说明：本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数，features 请留空 []`)
       : "",
     diff.commitCount > 0
       ? `- 提交分布：${diff.commitCount} 笔提交${diff.rangeStartAt && diff.headAt ? `（${fmtDate(diff.rangeStartAt)} ~ ${fmtDate(diff.headAt)}）` : ""}，单笔峰值 ${diff.maxCommitFiles} 文件 / 变动 ${diff.maxCommitChurn} 行（+${diff.maxCommitAdditions}）`
@@ -756,7 +884,9 @@ async function main() {
       ? `- 代码索引：已就绪，可用 \`codegraph explore/node/callers "<符号>"\` 快速定位定义与调用关系`
       : "",
     ``,
-    `先用 \`git diff --stat ${diff.base} ${diff.head}\` 了解改动范围，再按需用 \`git diff ${diff.base} ${diff.head} -- <path>\`、\`read\`、\`grep\` 逐文件查看（不要一次性跑全仓库 \`git diff\`）。`,
+    diff.isPureMerge && diff.mergeEdits?.hasEdits
+      ? `本次为含冲突解决/手工修改的合并提交，请先用 \`git show --cc --format= ${diff.head}\` 仅查看合并时人工修改/解冲突的部分（不要重复审查被合并分支的历史代码），再按需用 \`read\`、\`grep\` 核对上下文。`
+      : `先用 \`git diff --stat ${diff.base} ${diff.head}\` 了解改动范围，再按需用 \`git diff ${diff.base} ${diff.head} -- <path>\`、\`read\`、\`grep\` 逐文件查看（不要一次性跑全仓库 \`git diff\`）。`,
     `完成或接近预算/时间上限时立即调用 submit_report（别忘了填写 features），未查看的部分不要编造并在 summary 中说明。`,
   ].filter(Boolean).join("\n");
 
@@ -985,8 +1115,20 @@ async function main() {
   }
   let authorStats = {};
   if (diff.isPureMerge) {
-    authorStats = {};
-    process.stderr.write(`[stage] 本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数\n`);
+    if (diff.mergeEdits?.hasEdits) {
+      const mergerEmail = (diff.commitAuthor?.email || "").trim().toLowerCase();
+      authorStats = mergerEmail ? {
+        [mergerEmail]: {
+          additions: diff.mergeEdits.additions,
+          deletions: diff.mergeEdits.deletions,
+          files_changed: diff.mergeEdits.files.length,
+        },
+      } : {};
+      process.stderr.write(`[stage] 本次为含冲突解决/手工修改的合并提交，仅计入合并修改部分（${diff.mergeEdits.files.length} 文件，+${diff.mergeEdits.additions}/-${diff.mergeEdits.deletions}）\n`);
+    } else {
+      authorStats = {};
+      process.stderr.write(`[stage] 本次为纯合并提交（无当前分支新增非合并提交），不计入作者行数\n`);
+    }
   } else if (changeOrigin === "copied_import") {
     authorStats = {};
     process.stderr.write(`[stage] 判定为复制/导入代码（${changeOriginReason || "copied_import"}），不计入作者行数\n`);

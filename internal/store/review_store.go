@@ -253,3 +253,50 @@ func scanReview(scan func(...any) error) (*domain.Review, error) {
 	}
 	return &rv, nil
 }
+
+// HasReviewedCommit 判断指定仓库的 commit_sha 是否已存在排队中/审查中/已完成的审查记录
+// （跨分支去重，拦截 Fast-Forward 跨分支合并导致的重复审查）。
+func (s *Store) HasReviewedCommit(ctx context.Context, repoID int64, commitSHA string) (bool, error) {
+	sha := strings.TrimSpace(commitSHA)
+	if sha == "" {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`
+		SELECT 1 FROM reviews
+		WHERE repo_id = ? AND commit_sha = ? AND status IN ('pending','running','succeeded')
+		LIMIT 1`), repoID, sha).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ListReviewedCommitSHAs 返回指定仓库最近已审/在审的 commit_sha 列表，
+// 供 pi-agent 判断纯合并提交的被合并父提交是否已完成审查。
+func (s *Store) ListReviewedCommitSHAs(ctx context.Context, repoID int64, limit int) ([]string, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(`
+		SELECT commit_sha FROM reviews
+		WHERE repo_id = ? AND status IN ('pending','running','succeeded') AND commit_sha <> ''
+		ORDER BY id DESC
+		LIMIT ?`), repoID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out = append(out, sha)
+	}
+	return out, rows.Err()
+}

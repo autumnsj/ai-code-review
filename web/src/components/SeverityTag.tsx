@@ -18,6 +18,7 @@ export function StatusTag({ status }: { status: string }) {
     pending: { color: 'default', text: '排队中' },
     running: { color: 'processing', text: '审查中' },
     succeeded: { color: 'success', text: '已完成' },
+    skipped: { color: 'default', text: '已跳过' },
     failed: { color: 'error', text: '失败' },
     dead: { color: 'error', text: '已放弃' },
   }

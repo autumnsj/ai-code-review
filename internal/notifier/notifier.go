@@ -147,11 +147,10 @@ func BuildMarkdown(r *domain.Review, findings []*domain.Finding, reportURL, memb
 			md += fmt.Sprintf("> 架构 %d ｜ 质量 %d ｜ 安全 %d ｜ 可维护 %d\n",
 				r.ScoreArch, r.ScoreQuality, r.ScoreSecurity, r.ScoreMaint)
 		}
-		if brief := briefSummary(r.Summary, r.FeatureTitle(), 120); brief != "" {
-			md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
-		}
 		if feats := authorFeatureTitles(r, "", 3); len(feats) > 0 {
-			md += fmt.Sprintf("**涉及功能**：%s\n", strings.Join(feats, "；"))
+			md += fmt.Sprintf("\n**本次改动**：%s\n", strings.Join(feats, "；"))
+		} else if brief := briefSummary(r.Summary, r.FeatureTitle(), 120); brief != "" {
+			md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
 		}
 		// 列出最高严重度的问题（最多 5 条）
 		if top := topFindings(findings, 5); len(top) > 0 {
@@ -206,11 +205,10 @@ func BuildAuthorMarkdown(r *domain.Review, ar *domain.ReviewAuthorReport, findin
 	if strings.TrimSpace(summary) == "" {
 		summary = r.Summary
 	}
-	if brief := briefSummary(summary, r.FeatureTitle(), 100); brief != "" {
-		md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
-	}
 	if feats := authorFeatureTitles(r, ar.Author, 3); len(feats) > 0 {
-		md += fmt.Sprintf("**涉及功能**：%s\n", strings.Join(feats, "；"))
+		md += fmt.Sprintf("\n**本次改动**：%s\n", strings.Join(feats, "；"))
+	} else if brief := briefSummary(summary, r.FeatureTitle(), 100); brief != "" {
+		md += fmt.Sprintf("\n**本次改动**：%s\n", brief)
 	}
 	if top := topFindings(findings, 5); len(top) > 0 {
 		md += "\n**需要你关注的问题**：\n"
@@ -237,6 +235,14 @@ func briefSummary(summary, fallback string, maxRunes int) string {
 			}
 		}
 		s = strings.TrimSpace(s)
+		for _, prefix := range []string{"本次改动：", "本次改动:", "本次改动"} {
+			if strings.HasPrefix(s, prefix) {
+				if rest := strings.TrimSpace(strings.TrimPrefix(s, prefix)); rest != "" {
+					s = rest
+				}
+				break
+			}
+		}
 	}
 	if s == "" {
 		s = strings.TrimSpace(fallback)
@@ -246,6 +252,21 @@ func briefSummary(summary, fallback string, maxRunes int) string {
 		return strings.TrimSpace(string(r[:maxRunes])) + "…"
 	}
 	return s
+}
+
+func featureKindLabel(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "add":
+		return "[新增] "
+	case "modify":
+		return "[修改] "
+	case "fix":
+		return "[修复] "
+	case "refactor":
+		return "[重构] "
+	default:
+		return ""
+	}
 }
 
 // authorFeatureTitles 提取本次审查中归属指定作者的功能标题（author 为空时不过滤作者），
@@ -271,6 +292,10 @@ func authorFeatureTitles(r *domain.Review, author string, maxItems int) []string
 			}
 		}
 		seen[t] = true
+		label := featureKindLabel(f.Kind)
+		if label != "" && !strings.HasPrefix(t, "[") {
+			t = label + t
+		}
 		out = append(out, t)
 		if len(out) >= maxItems {
 			break
@@ -298,6 +323,7 @@ type ReportReview struct {
 // 来自 AI 看代码判断的功能/工作项（pi-agent features）；老审查回退为一条审查标题。
 type ReportFeature struct {
 	Repo      string
+	Kind      string
 	Title     string
 	Detail    string
 	Score     int
@@ -410,6 +436,9 @@ func buildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalRe
 				if !full {
 					subject = truncateRune(subject, 32)
 					desc = truncateRune(desc, 45)
+				}
+				if label := featureKindLabel(f.Kind); label != "" && !strings.HasPrefix(subject, "[") {
+					subject = label + subject
 				}
 				line := fmt.Sprintf("- ✅ **%s**", subject)
 				if desc != "" {

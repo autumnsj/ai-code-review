@@ -105,6 +105,7 @@ type AuthorDiffStat struct {
 // ReportFeature AI 看代码判断出的一个「完成功能/工作项」。
 // Author 为 AI 标注的主要实现者 email（可空，空则归属被审 commit 的作者）。
 type ReportFeature struct {
+	Kind   string `json:"kind,omitempty"` // add | modify | fix | refactor
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
 	Author string `json:"author,omitempty"`

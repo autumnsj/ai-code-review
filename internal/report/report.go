@@ -340,6 +340,7 @@ func (s *Service) aggregate(ctx context.Context, p JobPayload) (*reportData, err
 			}
 			proj.features = append(proj.features, notifier.ReportFeature{
 				Repo:      repo,
+				Kind:      f.Kind,
 				Title:     title,
 				Detail:    strings.TrimSpace(f.Detail),
 				Score:     ar.ScoreTotal,

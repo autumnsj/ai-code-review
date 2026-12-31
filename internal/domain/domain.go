@@ -122,6 +122,7 @@ func commitSubject(statsJSON string) string {
 
 // ReviewFeature AI 看代码判断出的一个「完成功能/工作项」（存于 reviews.stats.features）。
 type ReviewFeature struct {
+	Kind   string `json:"kind,omitempty"`   // add | modify | fix | refactor
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
 	Author string `json:"author,omitempty"` // AI 标注的主要实现者 email，可空

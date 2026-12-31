@@ -19,8 +19,8 @@ func TestBuildAuthorMarkdown_IncludesBriefSummaryAndFeatures(t *testing.T) {
 		CommitSHA: "abcdef1234567890",
 		TargetRef: "main",
 		PRTitle:   "feat(market): 认证卖家提现",
-		Summary:   "新增认证卖家提现申请与审核接口。其余代码整体结构清晰，但部分边界校验需要补充。",
-		Stats:     `{"features":[{"title":"认证卖家提现","author":"alice@example.com"},{"title":"认证卖家提现","author":"alice@example.com"},{"title":"他人功能","author":"bob@example.com"},{"title":"提现额度校验"}]}`,
+		Summary:   "本次改动新增认证卖家提现申请与审核接口。其余代码整体结构清晰，但部分边界校验需要补充。",
+		Stats:     `{"features":[{"kind":"add","title":"认证卖家提现","author":"alice@example.com"},{"kind":"add","title":"认证卖家提现","author":"alice@example.com"},{"kind":"add","title":"他人功能","author":"bob@example.com"},{"kind":"modify","title":"提现额度校验"}]}`,
 	}
 	ar := &domain.ReviewAuthorReport{
 		Author:       "alice@example.com",
@@ -33,14 +33,14 @@ func TestBuildAuthorMarkdown_IncludesBriefSummaryAndFeatures(t *testing.T) {
 	}
 
 	md := BuildAuthorMarkdown(r, ar, nil, "https://aicr.example/author-reports/tok", "爱丽丝")
-	if !strings.Contains(md, "**本次改动**：新增认证卖家提现申请与审核接口。") {
-		t.Fatalf("expected brief summary first sentence, got:\n%s", md)
+	if !strings.Contains(md, "**本次改动**：[新增] 认证卖家提现；[修改] 提现额度校验") {
+		t.Fatalf("expected deduplicated tagged author features under 本次改动, got:\n%s", md)
+	}
+	if strings.Contains(md, "**涉及功能**") {
+		t.Fatalf("did not expect separate 涉及功能 line, got:\n%s", md)
 	}
 	if strings.Contains(md, "其余代码整体结构清晰") {
-		t.Fatalf("expected summary to be truncated to first sentence, got:\n%s", md)
-	}
-	if !strings.Contains(md, "**涉及功能**：认证卖家提现；提现额度校验") {
-		t.Fatalf("expected deduplicated author features, got:\n%s", md)
+		t.Fatalf("expected summary to be omitted when features exist, got:\n%s", md)
 	}
 	if strings.Contains(md, "他人功能") {
 		t.Fatalf("did not expect other author's feature, got:\n%s", md)
@@ -72,7 +72,7 @@ func TestBuildAuthorMarkdown_FallbackTitleAndNoFeatures(t *testing.T) {
 }
 
 func TestBuildMarkdown_BriefSummaryAndFeatures(t *testing.T) {
-	long := strings.Repeat("改", 150) + "。第二句。"
+	long := "本次改动" + strings.Repeat("改", 150) + "。第二句。"
 	r := &domain.Review{
 		RepoName:   "develop/amz",
 		CommitSHA:  "deadbeef00000000",
@@ -83,11 +83,26 @@ func TestBuildMarkdown_BriefSummaryAndFeatures(t *testing.T) {
 	}
 
 	md := BuildMarkdown(r, nil, "https://aicr.example/reports/tok", "")
-	if !strings.Contains(md, "**本次改动**："+strings.Repeat("改", 120)+"…") {
-		t.Fatalf("expected truncated brief summary, got:\n%s", md)
+	if !strings.Contains(md, "**本次改动**：功能A；功能B；功能C") || strings.Contains(md, "功能D") {
+		t.Fatalf("expected top 3 features under 本次改动, got:\n%s", md)
 	}
-	if !strings.Contains(md, "**涉及功能**：功能A；功能B；功能C") || strings.Contains(md, "功能D") {
-		t.Fatalf("expected top 3 features, got:\n%s", md)
+	if strings.Contains(md, "**涉及功能**") {
+		t.Fatalf("did not expect separate 涉及功能 line, got:\n%s", md)
+	}
+
+	rNoFeats := &domain.Review{
+		RepoName:   "develop/amz",
+		CommitSHA:  "deadbeef00000001",
+		Status:     "succeeded",
+		ScoreTotal: 82,
+		Summary:    "本次改动实现了货件同步队列。其余细节略。",
+	}
+	mdNoFeats := BuildMarkdown(rNoFeats, nil, "https://aicr.example/reports/tok2", "")
+	if !strings.Contains(mdNoFeats, "**本次改动**：实现了货件同步队列。") {
+		t.Fatalf("expected stripped duplicate prefix in fallback summary, got:\n%s", mdNoFeats)
+	}
+	if strings.Contains(mdNoFeats, "本次改动：本次改动") {
+		t.Fatalf("did not expect duplicated 本次改动 prefix, got:\n%s", mdNoFeats)
 	}
 }
 
@@ -97,8 +112,15 @@ func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
 
 	feats := make([]ReportFeature, 0, 14)
 	for i := 1; i <= 14; i++ {
+		kind := ""
+		if i == 1 {
+			kind = "add"
+		} else if i == 2 {
+			kind = "modify"
+		}
 		feats = append(feats, ReportFeature{
 			Repo:      "proj-a",
+			Kind:      kind,
 			Title:     fmt.Sprintf("功能%02d", i),
 			Detail:    "完成核心接口开发",
 			Score:     85,
@@ -164,7 +186,8 @@ func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
 		"（架构 88 / 质量 84 / 安全 90 / 可维护 82）",
 		"重点问题 🔴 1 / 🟠 5",
 		"**📦 proj-a**（+200 / -30，8 文件",
-		"- ✅ **功能01**：完成核心接口开发",
+		"- ✅ **[新增] 功能01**：完成核心接口开发",
+		"- ✅ **[修改] 功能02**：完成核心接口开发",
 		"…其余 7 项功能已省略，详见下方完整报告",
 		"…其余 1 条重点问题，详见下方完整报告",
 		"[📄 查看完整报告](https://aicr.example/work-reports/tok-alice)",
@@ -182,6 +205,8 @@ func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
 
 	fullMD := BuildPersonalReportFullMarkdown("daily", start, end, p)
 	for _, want := range []string{
+		"[新增] 功能01",
+		"[修改] 功能02",
 		"功能13",
 		"功能14",
 		"不会被展示的功能",

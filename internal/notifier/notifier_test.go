@@ -1,10 +1,14 @@
 package notifier
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ai-code-review/aicr/internal/domain"
 )
@@ -161,7 +165,7 @@ func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
 		"重点问题 🔴 1 / 🟠 5",
 		"**📦 proj-a**（+200 / -30，8 文件",
 		"- ✅ **功能01**：完成核心接口开发",
-		"…其余 3 项功能已省略，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
+		"…其余 7 项功能已省略，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
 		"…其余 1 条重点问题，[点击查看完整报告](https://aicr.example/work-reports/tok-alice)",
 		"[📄 查看完整报告](https://aicr.example/work-reports/tok-alice)",
 	} {
@@ -169,8 +173,8 @@ func TestBuildPersonalReportMarkdown_ProjectsAndTruncation(t *testing.T) {
 			t.Fatalf("expected %q in markdown:\n%s", want, md)
 		}
 	}
-	if strings.Contains(md, "功能13") || strings.Contains(md, "不会被展示的功能") {
-		t.Fatalf("expected features beyond 12 to be truncated, got:\n%s", md)
+	if strings.Contains(md, "功能09") || strings.Contains(md, "不会被展示的功能") {
+		t.Fatalf("expected features beyond 8 to be truncated, got:\n%s", md)
 	}
 
 	fullMD := BuildPersonalReportFullMarkdown("daily", start, end, p)
@@ -267,5 +271,83 @@ func TestBuildTeamSummaryMarkdown_NormalAndEmpty(t *testing.T) {
 	}
 	if strings.Contains(fullMD, "其余 2 条失败审查") {
 		t.Fatalf("did not expect truncation in full team summary:\n%s", fullMD)
+	}
+}
+
+func TestPostJSON_ReturnsErrorOnNonZeroErrCode(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{
+			name:    "wecom errcode",
+			body:    `{"errcode":40058,"errmsg":"markdown.content exceed max length"}`,
+			wantErr: "errcode=40058",
+		},
+		{
+			name:    "feishu code",
+			body:    `{"code":19001,"msg":"bad request"}`,
+			wantErr: "code=19001",
+		},
+		{
+			name:    "feishu StatusCode",
+			body:    `{"StatusCode":1,"StatusMessage":"fail"}`,
+			wantErr: "StatusCode=1",
+		},
+		{
+			name:    "ok",
+			body:    `{"errcode":0,"errmsg":"ok"}`,
+			wantErr: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			err := postJSON(context.Background(), srv.Client(), srv.URL, map[string]string{"x": "y"})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected nil error, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestTruncateWeComMarkdown_EnforcesByteLimitAndPreservesFooter(t *testing.T) {
+	footer := "[📄 查看完整报告](https://aicr.example/work-reports/tok)"
+	var b strings.Builder
+	b.WriteString("## 📝 测试日报\n")
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&b, "- ✅ **功能项 %02d**：这是一段较长的中文功能描述，用于测试企业微信四千字节限制截断逻辑。\n", i)
+	}
+	b.WriteString("\n" + footer + "\n")
+	md := b.String()
+	if len(md) <= 6000 {
+		t.Fatalf("expected test input > 6000 bytes, got %d", len(md))
+	}
+
+	got := truncateWeComMarkdown(md, weComMaxBytes)
+	if len(got) > weComMaxBytes {
+		t.Fatalf("expected len <= %d, got %d", weComMaxBytes, len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated output is not valid UTF-8")
+	}
+	if !strings.Contains(got, "内容过长已截断") {
+		t.Fatalf("expected truncation notice in output:\n%s", got)
+	}
+	if !strings.HasSuffix(got, footer) {
+		t.Fatalf("expected footer %q preserved at end, got:\n%s", footer, got)
 	}
 }

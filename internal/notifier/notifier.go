@@ -64,12 +64,26 @@ func postJSON(ctx context.Context, client *http.Client, url string, payload any)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned %d: %s", resp.StatusCode, string(respBody))
 	}
-	// 各平台成功时 body 含 errcode:0 / StatusCode:0 / code:0，简单检查下
-	if bytes.Contains(respBody, []byte(`"errcode":0`)) || bytes.Contains(respBody, []byte(`"StatusCode":0`)) ||
-		bytes.Contains(respBody, []byte(`"code":0`)) || bytes.Contains(respBody, []byte(`"StatusMessage":"success"`)) {
-		return nil
+	// 校验各平台业务错误码（HTTP 200 时企微/钉钉/飞书仍会通过 JSON 返回非 0 errcode/code/StatusCode）。
+	var apiResp struct {
+		ErrCode       *int   `json:"errcode"`
+		ErrMsg        string `json:"errmsg"`
+		Code          *int   `json:"code"`
+		Msg           string `json:"msg"`
+		StatusCode    *int   `json:"StatusCode"`
+		StatusMessage string `json:"StatusMessage"`
 	}
-	// 没匹配到明确成功标识也不报错（有些平台响应结构不同）
+	if json.Unmarshal(respBody, &apiResp) == nil {
+		if apiResp.ErrCode != nil && *apiResp.ErrCode != 0 {
+			return fmt.Errorf("webhook error errcode=%d: %s", *apiResp.ErrCode, firstNonEmpty(apiResp.ErrMsg, string(respBody)))
+		}
+		if apiResp.Code != nil && *apiResp.Code != 0 {
+			return fmt.Errorf("webhook error code=%d: %s", *apiResp.Code, firstNonEmpty(apiResp.Msg, apiResp.ErrMsg, string(respBody)))
+		}
+		if apiResp.StatusCode != nil && *apiResp.StatusCode != 0 {
+			return fmt.Errorf("webhook error StatusCode=%d: %s", *apiResp.StatusCode, firstNonEmpty(apiResp.StatusMessage, string(respBody)))
+		}
+	}
 	return nil
 }
 
@@ -370,7 +384,7 @@ func buildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalRe
 	md += fmt.Sprintf("> 综合均分 <font color=\"%s\">**%d**</font> 分%s｜重点问题 🔴 %d / 🟠 %d\n",
 		scoreColor(p.AvgTotal), p.AvgTotal, formatFourDims(p.AvgArch, p.AvgQuality, p.AvgSecurity, p.AvgMaint), p.Critical, p.High)
 
-	const maxFeaturesShown = 12
+	const maxFeaturesShown = 8
 	shown := 0
 	omitted := 0
 	if len(p.Projects) > 0 {
@@ -394,8 +408,8 @@ func buildPersonalReportMarkdown(kind string, start, end time.Time, p PersonalRe
 				subject := firstNonEmpty(f.Title, proj.Repo)
 				desc := strings.TrimSpace(f.Detail)
 				if !full {
-					subject = truncateRune(subject, 42)
-					desc = truncateRune(desc, 65)
+					subject = truncateRune(subject, 32)
+					desc = truncateRune(desc, 45)
 				}
 				line := fmt.Sprintf("- ✅ **%s**", subject)
 				if desc != "" {
